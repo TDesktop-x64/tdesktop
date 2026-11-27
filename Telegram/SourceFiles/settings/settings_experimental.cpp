@@ -7,62 +7,63 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "settings/settings_experimental.h"
 
-#include "settings/settings_common.h"
-#include "data/components/passkeys.h"
 #include "data/stickers/data_stickers.h"
-#include "ui/layers/generic_box.h"
+#include "base/options.h"
+#include "boxes/moderate_messages_box.h"
+#include "chat_helpers/stickers_list_widget.h"
+#include "chat_helpers/tabbed_panel.h"
+#include "core/application.h"
+#include "core/launcher.h"
+#include "core/sandbox.h"
+#include "data/components/passkeys.h"
+#include "dialogs/ui/dialogs_layout.h"
+#include "dialogs/dialogs_entry.h"
+#include "dialogs/dialogs_widget.h"
+#include "dialogs/dialogs_inner_widget.h"
+#include "ffmpeg/ffmpeg_utility.h"
+#include "history/view/controls/compose_controls_common.h"
+#include "history/view/history_view_message.h"
+#include "history/history_item_components.h"
+#include "info/profile/tabs/adapters/info_profile_tab_media.h"
+#include "info/profile/tabs/info_profile_tabs_host.h"
+#include "info/profile/info_profile_actions.h"
+#include "info/info_flexible_scroll.h"
+#include "lang/lang_keys.h"
 #include "main/main_session.h"
+#include "mainwidget.h"
+#include "mainwindow.h"
+#include "media/player/media_player_instance.h"
+#include "mtproto/session_private.h"
+#include "settings/settings_common.h"
 #include "ui/boxes/confirm_box.h"
-#include "ui/search_field_controller.h"
+#include "ui/chat/chat_style_radius.h"
+#include "ui/controls/compose_ai_button_factory.h"
+#include "ui/gl/gl_detection.h"
+#include "ui/layers/generic_box.h"
 #include "ui/text/text_entity.h"
 #include "ui/toast/toast.h"
-#include "ui/widgets/menu/menu_add_action_callback.h"
 #include "ui/widgets/fields/input_field.h"
-#include "ui/wrap/vertical_layout.h"
-#include "ui/wrap/slide_wrap.h"
+#include "ui/widgets/menu/menu_add_action_callback.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/kinetic_scroller.h"
 #include "ui/widgets/labels.h"
 #include "ui/widgets/popup_menu.h"
+#include "ui/wrap/slide_wrap.h"
+#include "ui/wrap/vertical_layout.h"
+#include "ui/search_field_controller.h"
 #include "ui/vertical_list.h"
-#include "ui/gl/gl_detection.h"
-#include "ui/chat/chat_style_radius.h"
-#include "ui/controls/compose_ai_button_factory.h"
-#include "base/options.h"
-#include "boxes/moderate_messages_box.h"
-#include "core/application.h"
-#include "core/launcher.h"
-#include "core/sandbox.h"
-#include "chat_helpers/tabbed_panel.h"
-#include "dialogs/dialogs_entry.h"
-#include "dialogs/dialogs_widget.h"
-#include "dialogs/dialogs_inner_widget.h"
-#include "dialogs/ui/dialogs_layout.h"
-#include "ffmpeg/ffmpeg_utility.h"
-#include "history/history_item_components.h"
-#include "history/view/controls/compose_controls_common.h"
-#include "history/view/history_view_message.h"
-#include "info/profile/info_profile_actions.h"
-#include "info/profile/tabs/adapters/info_profile_tab_media.h"
-#include "info/profile/tabs/info_profile_tabs_host.h"
-#include "lang/lang_keys.h"
-#include "mainwindow.h"
-#include "mainwidget.h"
-#include "media/player/media_player_instance.h"
-#include "mtproto/session_private.h"
 #include "webview/webview_embed.h"
 #include "window/main_window.h"
+#include "window/notifications_manager.h"
+#include "window/window_controller.h"
 #include "window/window_filters_favorite.h"
 #include "window/window_peer_menu.h"
 #include "window/window_session_controller.h"
-#include "window/window_controller.h"
-#include "window/notifications_manager.h"
-#include "info/info_flexible_scroll.h"
-#include "chat_helpers/stickers_list_widget.h"
+
 #include "styles/style_chat_helpers.h"
-#include "styles/style_settings.h"
 #include "styles/style_layers.h"
 #include "styles/style_menu_icons.h"
+#include "styles/style_settings.h"
 
 #include <QtCore/QJsonDocument>
 #include <QtGui/QGuiApplication>
@@ -202,7 +203,10 @@ void SetupCopyDeepLink(
 		not_null<Ui::VerticalLayout*> container,
 		const QString &name,
 		const QString &description,
-		const style::SettingsButton &st) {
+		bool relevant) {
+	const auto &st = relevant
+		? st::settingsButtonNoIcon
+		: st::settingsOptionDisabled;
 	if (description.isEmpty()) {
 		return container->add(object_ptr<Button>(
 			container,
@@ -219,7 +223,9 @@ void SetupCopyDeepLink(
 		object_ptr<Ui::FlatLabel>(
 			container,
 			name,
-			st::settingsExperimentalTitle),
+			(relevant
+				? st::settingsExperimentalTitle
+				: st::settingsExperimentalTitleDisabled)),
 		titlePadding);
 	const auto about = container->add(
 		object_ptr<Ui::FlatLabel>(
@@ -283,9 +289,7 @@ QString AddOption(
 		inner,
 		name,
 		description,
-		(option.relevant()
-			? st::settingsButtonNoIcon
-			: st::settingsOptionDisabled)
+		option.relevant()
 	)->toggleOn(toggles->events_starting_with(option.value()));
 
 	if (registerHighlight) {

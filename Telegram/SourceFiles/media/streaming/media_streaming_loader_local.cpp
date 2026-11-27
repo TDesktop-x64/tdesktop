@@ -68,7 +68,6 @@ void LoaderLocal::load(int64 offset) {
 			"error: %4"
 			).arg(offset
 			).arg(result.size()
-			).arg(kPartSize
 			).arg(_device->errorString()));
 		fail();
 		return;

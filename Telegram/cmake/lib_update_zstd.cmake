@@ -30,7 +30,8 @@ endif()
 FetchContent_Declare(update_zstd
     GIT_REPOSITORY https://github.com/facebook/zstd.git
     GIT_TAG ac66b19e6bd6b83238bf008eecc1298105298532
-    SOURCE_SUBDIR build/cmake
+    # Populate first so zstd can be configured in its own diagnostic scope.
+    SOURCE_SUBDIR tdesktop-populate-only
 )
 block(SCOPE_FOR VARIABLES)
     # zstd 1.5.7 reads these optional variables under --warn-uninitialized.
@@ -44,6 +45,15 @@ block(SCOPE_FOR VARIABLES)
         set(can_fetch "")
     endif()
     FetchContent_MakeAvailable(update_zstd)
+    if (CMAKE_VERSION VERSION_GREATER_EQUAL 4.5)
+        cmake_diagnostic(PUSH)
+        # zstd 1.5.7 still uses directory-wide definitions and compile options.
+        cmake_diagnostic(SET CMD_NON_TARGET_DIRECTIVE WARN)
+    endif()
+    add_subdirectory(${update_zstd_SOURCE_DIR}/build/cmake ${update_zstd_BINARY_DIR})
+    if (CMAKE_VERSION VERSION_GREATER_EQUAL 4.5)
+        cmake_diagnostic(POP)
+    endif()
     if (CMAKE_C_COMPILER_ARG1 AND CMAKE_ASM_COMPILER STREQUAL CMAKE_C_COMPILER)
         # Compile assembly through the complete C command, including wrappers.
         set_source_files_properties(

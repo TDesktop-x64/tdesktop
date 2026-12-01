@@ -9,43 +9,45 @@ on:
       - 'private-ci/**'
       - 'private-ci-*'
       - 'win7-gate-*'
-    paths-ignore:
-      - 'docs/**'
-      - '**.md'
-      - 'changelog.txt'
-      - 'LEGAL'
-      - 'LICENSE'
-      - '.github/**'
-      - '!.github/workflows/linux.yml'
-      - 'snap/**'
-      - 'Telegram/build/**'
-      - '!Telegram/build/docker/centos_env/**'
-      - 'Telegram/Resources/uwp/**'
-      - 'Telegram/Resources/winrc/**'
-      - 'Telegram/SourceFiles/platform/win/**'
-      - 'Telegram/SourceFiles/platform/mac/**'
-      - 'Telegram/Telegram/**'
-      - 'Telegram/configure.bat'
-      - 'Telegram/Telegram.plist'
+    paths:
+      - '**'
+      - '!docs/**'
+      - '!**.md'
+      - '!changelog.txt'
+      - '!LEGAL'
+      - '!LICENSE'
+      - '!.github/**'
+      - '.github/workflows/linux.yml'
+      - '!snap/**'
+      - '!Telegram/build/**'
+      - 'Telegram/build/docker/centos_env/**'
+      - '!Telegram/Resources/uwp/**'
+      - '!Telegram/Resources/winrc/**'
+      - '!Telegram/SourceFiles/platform/win/**'
+      - '!Telegram/SourceFiles/platform/mac/**'
+      - '!Telegram/Telegram/**'
+      - '!Telegram/configure.bat'
+      - '!Telegram/Telegram.plist'
   pull_request:
-    paths-ignore:
-      - 'docs/**'
-      - '**.md'
-      - 'changelog.txt'
-      - 'LEGAL'
-      - 'LICENSE'
-      - '.github/**'
-      - '!.github/workflows/linux.yml'
-      - 'snap/**'
-      - 'Telegram/build/**'
-      - '!Telegram/build/docker/centos_env/**'
-      - 'Telegram/Resources/uwp/**'
-      - 'Telegram/Resources/winrc/**'
-      - 'Telegram/SourceFiles/platform/win/**'
-      - 'Telegram/SourceFiles/platform/mac/**'
-      - 'Telegram/Telegram/**'
-      - 'Telegram/configure.bat'
-      - 'Telegram/Telegram.plist'
+    paths:
+      - '**'
+      - '!docs/**'
+      - '!**.md'
+      - '!changelog.txt'
+      - '!LEGAL'
+      - '!LICENSE'
+      - '!.github/**'
+      - '.github/workflows/linux.yml'
+      - '!snap/**'
+      - '!Telegram/build/**'
+      - 'Telegram/build/docker/centos_env/**'
+      - '!Telegram/Resources/uwp/**'
+      - '!Telegram/Resources/winrc/**'
+      - '!Telegram/SourceFiles/platform/win/**'
+      - '!Telegram/SourceFiles/platform/mac/**'
+      - '!Telegram/Telegram/**'
+      - '!Telegram/configure.bat'
+      - '!Telegram/Telegram.plist'
 
 jobs:
 
@@ -73,6 +75,7 @@ jobs:
         run: |
           sudo apt update
           curl -sSL https://install.python-poetry.org | python3 -
+          export PATH="$HOME/.local/bin:$PATH"
           curl -sSL https://github.com/ccache/ccache/releases/download/v4.13.6/ccache-4.13.6-linux-x86_64-glibc.tar.xz \
           | sudo tar xJ -C /usr/local/bin --strip-components=1 ccache-4.13.6-linux-x86_64-glibc/ccache
           echo "CCACHE_DIR=$RUNNER_TEMP/.tdesktop-cache" >> $GITHUB_ENV
@@ -93,7 +96,7 @@ jobs:
 
       - name: Libraries cache.
         id: cache-libs
-        uses: actions/cache@v6
+        uses: actions/cache/restore@v6
         with:
           path: |
             ${{ runner.temp }}/.buildx-cache
@@ -106,8 +109,10 @@ jobs:
         with:
           builder: ${{ steps.setup-buildx.outputs.name }}
           cache-dir: ${{ runner.temp }}/.mount-cache
+          scratch-dir: ${{ runner.temp }}/.cache-dance
           dockerfile: Telegram/build/docker/centos_env/Dockerfile
-          skip-extraction: ${{ steps.cache-libs.outputs.cache-hit }}
+          # Extract explicitly before saving the libraries cache.
+          skip-extraction: true
 
       - name: Libraries.
         uses: docker/build-push-action@v7
@@ -122,6 +127,28 @@ jobs:
         run: |
           rm -rf ${{ runner.temp }}/.buildx-cache
           mv ${{ runner.temp }}/.buildx-cache{-new,}
+
+      - name: Extract Docker cache mounts.
+        if: steps.cache-libs.outputs.cache-hit != 'true'
+        run: |
+          curl --fail --silent --show-error --location --retry 3 \
+            https://raw.githubusercontent.com/reproducible-containers/buildkit-cache-dance/5422eac04292c961a382e0f584ea0f03ad9da723/dist/index.js \
+            --output "$RUNNER_TEMP/buildkit-cache-dance.js"
+
+          node "$RUNNER_TEMP/buildkit-cache-dance.js" --extract \
+            --builder "${{ steps.setup-buildx.outputs.name }}" \
+            --cache-dir "$RUNNER_TEMP/.mount-cache" \
+            --scratch-dir "$RUNNER_TEMP/.cache-dance" \
+            --dockerfile Telegram/build/docker/centos_env/Dockerfile
+
+      - name: Save Libraries cache.
+        if: steps.cache-libs.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ${{ runner.temp }}/.buildx-cache
+            ${{ runner.temp }}/.mount-cache
+          key: ${{ steps.cache-libs.outputs.cache-primary-key }}
 
       - name: Restore Telegram Desktop cache.
         id: cache-tdesktop

@@ -1073,12 +1073,27 @@ release:
     cmake --build . --config Release
     cmake --install . --config Release
 mac:
-    cmake . \\
-        -D CMAKE_OSX_ARCHITECTURES="x86_64;arm64" \\
-        -D CMAKE_INSTALL_PREFIX:STRING=$USED_PREFIX \\
-        ${cmake_defines}
-    cmake --build . --config MinSizeRel
-    cmake --install . --config MinSizeRel
+    buildOneArch() {
+        arch=$1
+        folder=$2
+
+        cmake -B $folder . \\
+            -D CMAKE_SYSTEM_NAME=Darwin \\
+            -D CMAKE_SYSTEM_PROCESSOR=$arch \\
+            -D CMAKE_OSX_ARCHITECTURES=$arch \\
+            -D CMAKE_BUILD_TYPE=MinSizeRel \\
+            -D CMAKE_INSTALL_PREFIX:STRING=$USED_PREFIX \\
+            ${cmake_defines}
+        cmake --build $folder
+    }
+    buildOneArch arm64 build.arm64
+    buildOneArch x86_64 build
+
+    find build.arm64 -type f -name '*.a' | while IFS= read -r library; do
+        target="build/${library#build.arm64/}"
+        lipo -create "$library" "$target" -output "$target"
+    done
+    cmake --install build
 """)
 
 stage('libvpx', """

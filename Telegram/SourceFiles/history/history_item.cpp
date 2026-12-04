@@ -397,7 +397,7 @@ std::unique_ptr<Data::Media> HistoryItem::CreateMedia(
 			qs(media.vfirst_name()),
 			qs(media.vlast_name()),
 			qs(media.vphone_number()),
-			Data::SharedContact::ParseVcard(qs(media.vvcard())));
+			qs(media.vvcard()));
 	}, [&](const MTPDmessageMediaGeo &media) -> Result {
 		const auto point = Data::LocationPoint::FromMTP(media.vgeo());
 		if (!point) {
@@ -2496,6 +2496,10 @@ void HistoryItem::clearMainView() {
 void HistoryItem::applyEdition(HistoryMessageEdition &&edition) {
 	if (_isServiceMessage) {
 		return;
+	} else if (isTtlCoveredMedia()
+		&& edition.mtpReactions
+		&& !edition.useSameReactions) {
+		return;
 	}
 	history()->session().ephemeralMessages().revertAnchored(this);
 
@@ -4572,6 +4576,15 @@ bool HistoryItem::canUpdateDate() const {
 }
 
 void HistoryItem::applyTTL(TimeId destroyAt) {
+	if (destroyAt && isTtlCoveredMedia()) {
+		const auto selfdestruct = Get<HistoryServiceSelfDestruct>();
+		const auto armed = selfdestruct
+			? std::get_if<TimeId>(&selfdestruct->destructAt)
+			: nullptr;
+		if (armed && *armed > 0) {
+			return;
+		}
+	}
 	const auto previousDestroyAt = std::exchange(_ttlDestroyAt, destroyAt);
 	if (previousDestroyAt) {
 		_history->owner().unregisterMessageTTL(previousDestroyAt, this);

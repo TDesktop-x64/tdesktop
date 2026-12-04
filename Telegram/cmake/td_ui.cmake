@@ -45,6 +45,7 @@ set(style_files
     ui/boxes/country_select_box.style
     ui/controls/labeled_emoji_tabs.style
     ui/widgets/color_editor.style
+    ui/widgets/peer_picker_cell.style
     ui/widgets/marquee_label.style
     ui/widgets/passcode_strength_meter.style
     window/window_lock_widgets.style
@@ -267,6 +268,9 @@ PRIVATE
     history/history_view_top_toast.h
     history/view/controls/history_view_characters_limit.cpp
     history/view/controls/history_view_characters_limit.h
+    history/view/controls/voice_record/bubble.h
+    history/view/controls/voice_record/bubble_raster.cpp
+    history/view/controls/voice_record/bubble_rhi.cpp
     history/view/controls/history_view_voice_record_button.cpp
     history/view/controls/history_view_voice_record_button.h
 
@@ -392,6 +396,8 @@ PRIVATE
     profile/profile_back_button.cpp
     profile/profile_back_button.h
 
+    settings/sections/settings_silent_send.cpp
+    settings/sections/settings_silent_send.h
     settings/settings_common.cpp
     settings/settings_common.h
     settings/settings_key_navigation.cpp
@@ -538,6 +544,8 @@ PRIVATE
     ui/chat/torn_edge.h
     ui/chat/unsupported_notice.cpp
     ui/chat/unsupported_notice.h
+    ui/controls/menu_volume_item.cpp
+    ui/controls/menu_volume_item.h
     ui/controls/button_busy.cpp
     ui/controls/button_busy.h
     ui/controls/button_context_menu.cpp
@@ -572,6 +580,8 @@ PRIVATE
     ui/controls/invite_link_label.h
     ui/controls/labeled_emoji_tabs.cpp
     ui/controls/labeled_emoji_tabs.h
+    ui/controls/notify_toggle_button.cpp
+    ui/controls/notify_toggle_button.h
     ui/controls/peer_list_dummy.cpp
     ui/controls/peer_list_dummy.h
     ui/controls/popup_selector.cpp
@@ -606,6 +616,8 @@ PRIVATE
     ui/controls/ton_common.h
     ui/controls/ttl_media.cpp
     ui/controls/ttl_media.h
+    ui/controls/warning_tooltip.cpp
+    ui/controls/warning_tooltip.h
     ui/controls/who_reacted_context_action.cpp
     ui/controls/who_reacted_context_action.h
     ui/controls/window_outdated_bar.cpp
@@ -700,6 +712,10 @@ PRIVATE
     ui/widgets/fields/time_part_input_with_placeholder.cpp
     ui/widgets/fields/time_part_input_with_placeholder.h
 
+    ui/widgets/peer_picker_cell.cpp
+    ui/widgets/peer_picker_cell.h
+    ui/widgets/animated_grid.cpp
+    ui/widgets/animated_grid.h
     ui/widgets/chat_filters_tabs_mode.h
     ui/widgets/chat_filters_tabs_slider.cpp
     ui/widgets/chat_filters_tabs_slider.h

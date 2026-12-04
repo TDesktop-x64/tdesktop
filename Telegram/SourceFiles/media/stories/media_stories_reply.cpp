@@ -347,6 +347,9 @@ void ReplyArea::sendVoice(const VoiceToSend &data) {
 	auto action = prepareSendAction(data.options);
 
 	const auto withPaymentApproved = [=](int approved) {
+		if (data.outdated && data.outdated()) {
+			return;
+		}
 		auto copy = data;
 		copy.options.starsApproved = approved;
 		sendVoice(copy);
@@ -834,6 +837,7 @@ void ReplyArea::show(
 	if (_data == data) {
 		return;
 	}
+	_controls->discardVoiceRecognition();
 	const auto stream = data.videoStream.get();
 	const auto peerChanged = (_data.peer != data.peer);
 	const auto streamChanged = (_data.videoStream.get() != stream);

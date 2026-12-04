@@ -242,8 +242,12 @@ TopBarWidget::TopBarWidget(
 		| UpdateFlag::EmojiStatus
 		| UpdateFlag::Name
 		| UpdateFlag::BarSettings
+		| UpdateFlag::SpamMark
 	) | rpl::on_next([=](const Data::PeerUpdate &update) {
-		if ((update.flags & (UpdateFlag::Name | UpdateFlag::BarSettings))
+		if ((update.flags
+				& (UpdateFlag::Name
+					| UpdateFlag::BarSettings
+					| UpdateFlag::SpamMark))
 			&& (update.peer == titleNamePeer())) {
 			TopBarWidget::update();
 		}
@@ -710,6 +714,7 @@ void TopBarWidget::paintTopBar(Painter &p) {
 			nameleft += skip + st::dialogsChatTypeSkip;
 			namewidth -= skip + st::dialogsChatTypeSkip;
 		}
+		const auto history = _activeChat.key.history();
 		const auto badgeWidth = _titleBadge.drawGetWidth(p, {
 			.peer = namePeer,
 			.rectForName = QRect(
@@ -729,6 +734,9 @@ void TopBarWidget::paintTopBar(Painter &p) {
 			.bothVerifyAndStatus = true,
 			.paused = _controller->isGifPausedAtLeastFor(
 				Window::GifPauseReason::Any),
+			.spam = (history
+				&& (history->peer == namePeer)
+				&& namePeer->isSpamMarked()),
 		});
 		namewidth -= badgeWidth;
 
@@ -1443,7 +1451,7 @@ void TopBarWidget::updateControlsVisibility() {
 		auto empty = true;
 		const auto callback = [&](const Ui::Menu::MenuCallback::Args&) {
 			empty = false;
-			return (QAction*)nullptr;
+			return (Ui::Menu::ItemBase*)nullptr;
 		};
 		Window::FillDialogsEntryMenu(
 			_controller,

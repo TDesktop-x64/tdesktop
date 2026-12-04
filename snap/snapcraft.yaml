@@ -9,7 +9,7 @@ compression: lzo
 
 apps:
   telegram-desktop:
-    command: usr/bin/64Gram
+    command: usr/bin/telegram-desktop
     common-id: org.telegram.desktop
     desktop: usr/share/applications/org.telegram.desktop.desktop
     autostart: telegram-desktop_telegram-desktop.desktop
@@ -42,6 +42,11 @@ parts:
     parse-info: [usr/share/metainfo/org.telegram.desktop.metainfo.xml]
     build-environment:
       - PKG_CONFIG_PATH: $CRAFT_STAGE/usr/lib/$CRAFT_ARCH_TRIPLET_BUILD_FOR/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}
+      - CARGO_BUILD_JOBS: ${CRAFT_PARALLEL_BUILD_COUNT}
+      - CARGO_PROFILE_RELEASE_DEBUG: none
+      - CARGO_PROFILE_RELEASE_OPT_LEVEL: 3
+      - CARGO_PROFILE_RELEASE_LTO: 'off'
+      - CARGO_PROFILE_RELEASE_PANIC: unwind
     build-packages:
       - libboost-regex-dev
       - libheif-dev
@@ -72,7 +77,9 @@ parts:
       craftctl set version="$version"
     override-build: |
       craftctl default
-      "$CRAFT_PART_SRC/Telegram/build/minidebug.sh" "$CRAFT_PART_INSTALL/usr/bin/64Gram"
+      "$CRAFT_PART_SRC/Telegram/build/minidebug.sh" "$CRAFT_PART_INSTALL/usr/bin/Telegram"
+      "$CRAFT_PART_SRC/Telegram/build/minidebug.sh" "$CRAFT_PART_INSTALL/usr/libexec/TelegramDesktop/TelegramWidgetHelper"
+      mv "$CRAFT_PART_INSTALL"/usr/bin/{Telegram,telegram-desktop}
 
       APP_ID=org.telegram.desktop
       sed -i "s/^Icon=$APP_ID$/Icon=snap.$CRAFT_PROJECT_NAME./g" "$CRAFT_PART_INSTALL/usr/share/applications/$APP_ID.desktop"
@@ -91,6 +98,7 @@ parts:
       - minizip
       - mozjpeg
       - openal
+      - opus
       - qt
       - rnnoise
       - tde2e
@@ -159,7 +167,7 @@ parts:
   patches:
     source: https://github.com/desktop-app/patches.git
     source-depth: 1
-    source-commit: b6ab1d68dcb0ddff1f03628c110efc24db123c87
+    source-commit: cb0462cbe5e54f7db94d91a5986ecd32ce65943b
     plugin: nil
     override-pull: |
       craftctl default
@@ -170,7 +178,7 @@ parts:
   avif:
     source: https://github.com/AOMediaCodec/libavif.git
     source-depth: 1
-    source-tag: v1.3.0
+    source-tag: v1.4.2
     plugin: cmake
     cmake-generator: Ninja
     cmake-parameters:
@@ -210,7 +218,6 @@ parts:
     build-packages:
       - nasm
       - libopenh264-dev
-      - libopus-dev
       - libvdpau-dev
       - libvpx-dev
       - libxv-dev
@@ -223,6 +230,7 @@ parts:
       - --disable-network
       - --disable-autodetect
       - --disable-everything
+      - --extra-libs=-lm
       - --enable-libdav1d
       - --enable-libopenh264
       - --enable-libopus
@@ -349,6 +357,7 @@ parts:
     after:
       - dav1d
       - nv-codec-headers
+      - opus
       - patches
 
   minizip:
@@ -381,7 +390,7 @@ parts:
   openal:
     source: https://github.com/kcat/openal-soft.git
     source-depth: 1
-    source-tag: 1.24.3
+    source-tag: 1.25.2
     plugin: cmake
     build-packages:
       - libpipewire-0.3-dev
@@ -405,6 +414,21 @@ parts:
     make-parameters:
       - PREFIX=/usr
       - LIBDIR=lib/$CRAFT_ARCH_TRIPLET_BUILD_FOR
+    prime: [-./*]
+
+  opus:
+    source: https://downloads.xiph.org/releases/opus/opus-1.6.1.tar.gz
+    source-checksum: sha256/6ffcb593207be92584df15b32466ed64bbec99109f007c82205f0194572411a1
+    plugin: autotools
+    build-environment:
+      - CFLAGS: ${CFLAGS:+$CFLAGS }-O2 -DUSE_WEIGHTS_FILE
+    autotools-configure-parameters:
+      - --prefix=/usr
+      - --libdir=\${exec_prefix}/lib/$CRAFT_ARCH_TRIPLET_BUILD_FOR
+      - --disable-shared
+      - --disable-doc
+      - --disable-extra-programs
+      - --enable-dred
     prime: [-./*]
 
   qt:
@@ -498,29 +522,43 @@ parts:
     build-environment:
       - LD_LIBRARY_PATH: ''
       - CARGO_BUILD_JOBS: ${CRAFT_PARALLEL_BUILD_COUNT}
+      - CARGO_PROFILE_RELEASE_DEBUG: none
       - CARGO_PROFILE_RELEASE_OPT_LEVEL: 3
       - CARGO_PROFILE_RELEASE_LTO: 'off'
       - CARGO_PROFILE_RELEASE_PANIC: unwind
     rust-channel: 1.96.1
     override-build: |
       cargo init --lib --vcs none --name tdesktop_rust
-      printf 'pub use ::tlottie;\npub use ::wallet_engine;\n' > src/lib.rs
+      printf 'pub use ::tlottie;\npub use ::wallet_engine;\npub use ::tinyasr;\npub use ::tinylid;\npub use ::tmath_c;\npub use ::tmarkdown_c;\n' > src/lib.rs
       cargo add --path ../../tlottie/src --features c-api
       cargo add --path ../../wallet-engine/src
+      cargo add --path ../../tinyasr/src --features c-api
+      cargo add --path ../../tinylid/src --features c-api
+      cargo add --path ../../tmath/src/ffi
+      cargo add --path ../../tmarkdown/src/ffi
       cargo rustc --lib --release \
         --crate-type staticlib --crate-type cdylib \
         -- --print native-static-libs
       LIBDIR="$CRAFT_PART_INSTALL/usr/lib/$CRAFT_ARCH_TRIPLET_BUILD_FOR"
       INCLUDEDIR="$CRAFT_PART_INSTALL/usr/include"
-      mkdir -p "$LIBDIR" "$INCLUDEDIR/tlottie" "$INCLUDEDIR/wallet_engine"
-      objcopy --strip-debug target/release/libtdesktop_rust.a "$LIBDIR/libtdesktop_rust.a"
+      mkdir -p "$LIBDIR" "$INCLUDEDIR/tlottie" "$INCLUDEDIR/wallet_engine" "$INCLUDEDIR/tinyasr" "$INCLUDEDIR/tinylid" "$INCLUDEDIR/tmath" "$INCLUDEDIR/tmarkdown"
+      cp target/release/libtdesktop_rust.a "$LIBDIR/libtdesktop_rust.a"
       cp ../../tlottie/src/include/tlottie.h "$INCLUDEDIR/tlottie/tlottie.h"
+      cp ../../tinyasr/src/include/tinyasr.h "$INCLUDEDIR/tinyasr/tinyasr.h"
+      cp ../../tinylid/src/include/tinylid.h "$INCLUDEDIR/tinylid/tinylid.h"
+      cp ../../tmath/src/include/tmath.h "$INCLUDEDIR/tmath/"
+      cp -R ../../tmath/src/replay/. "$INCLUDEDIR/tmath/"
+      cp ../../tmarkdown/src/include/tmarkdown.h "$INCLUDEDIR/tmarkdown/"
       cargo run --manifest-path ../../wallet-engine/src/bindgen/cpp/bindgen/Cargo.toml --locked -- \
         --library --out-dir "$INCLUDEDIR/wallet_engine" \
         target/release/libtdesktop_rust.so
     after:
       - tlottie
       - wallet-engine
+      - tinyasr
+      - tinylid
+      - tmath
+      - tmarkdown
     prime: [-./*]
 
   tlottie:
@@ -542,16 +580,50 @@ parts:
     after:
       - patches
 
+  tinyasr:
+    plugin: nil
+    build-packages:
+      - git
+    override-pull: |
+      git init .
+      git remote add origin https://github.com/dkaraush/tinyasr.git
+      git sparse-checkout set --cone include src
+      git fetch --depth=1 --filter=blob:none origin e034289132667fa8e87dd8d474a4dc59d447b2dc
+      git checkout FETCH_HEAD
+    prime: [-./*]
+
+  tinylid:
+    source: https://github.com/dkaraush/tinylid.git
+    source-depth: 1
+    source-commit: dc720ee2289ff0cbf5959a888294be1b928ac072
+    plugin: nil
+    prime: [-./*]
+
+  tmath:
+    source: https://github.com/desktop-app/tmath.git
+    source-depth: 1
+    source-commit: 07d318749f99f6fb876d94191fb816595eb32eb3
+    source-submodules: []
+    plugin: nil
+    prime: [-./*]
+
+  tmarkdown:
+    source: https://github.com/desktop-app/tmarkdown.git
+    source-depth: 1
+    source-commit: dd7cf4866be733acc1e22becc257143f4720c198
+    source-submodules: []
+    plugin: nil
+    prime: [-./*]
+
   webrtc:
     source: https://github.com/desktop-app/tg_owt.git
     source-depth: 1
-    source-commit: a9d098a8f126dff818889d56f4241d7d2aaac9c1
+    source-commit: a9aea5d1b0bb02a9646941906d671186e9b8bace
     plugin: cmake
     build-environment:
       - CXXFLAGS: ${CXXFLAGS:+$CXXFLAGS }-include /usr/include/c++/$(c++ -dumpversion)/math.h
     build-packages:
       - libopenh264-dev
-      - libopus-dev
       - libpipewire-0.3-dev
       - libssl-dev
       - libvpx-dev
@@ -563,3 +635,4 @@ parts:
     after:
       - ffmpeg
       - mozjpeg
+      - opus

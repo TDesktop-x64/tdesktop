@@ -74,6 +74,8 @@ constexpr auto kMembersInlineMax = 5;
 	}) | rpl::take(1);
 }
 
+} // namespace
+
 void AddUnofficialSecurityRiskWarning(
 		not_null<Ui::VerticalLayout*> layout,
 		not_null<UserData*> user) {
@@ -89,7 +91,8 @@ void AddUnofficialSecurityRiskWarning(
 		while (content->count()) {
 			delete content->widgetAt(0);
 		}
-		if (user->unofficialSecurityRisk()) {
+		const auto risk = user->unofficialSecurityRisk();
+		if (risk) {
 			auto helper = Ui::Text::CustomEmojiHelper();
 			auto icon = helper.paletteDependent(Ui::AttentionMarkEmoji());
 			auto label = object_ptr<Ui::FlatLabel>(
@@ -111,14 +114,9 @@ void AddUnofficialSecurityRiskWarning(
 				RectParts()));
 		}
 		content->resizeToWidth(content->width());
+		wrap->toggle(risk, anim::type::instant);
 	}, content->lifetime());
-	using namespace rpl::mappers;
-	wrap->toggleOn(
-		content->heightValue() | rpl::map(_1 > 0),
-		anim::type::instant);
 }
-
-} // namespace
 
 InnerWidget::InnerWidget(
 	QWidget *parent,

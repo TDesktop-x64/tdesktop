@@ -645,7 +645,7 @@ ComposeAiMode ComposeAiModeButton::mode() const {
 
 void ComposeAiModeButton::paintEvent(QPaintEvent *e) {
 	Painter p(this);
-	PainterHighQualityEnabler hq(p);
+	auto hq = PainterHighQualityEnabler(p);
 
 	const auto radius = ComposeAiPillRadius(height());
 	if (_selected) {
@@ -756,7 +756,7 @@ int ComposeAiModeTabs::resizeGetHeight(int newWidth) {
 
 void ComposeAiModeTabs::paintEvent(QPaintEvent *e) {
 	Painter p(this);
-	PainterHighQualityEnabler hq(p);
+	auto hq = PainterHighQualityEnabler(p);
 	p.setPen(Qt::NoPen);
 	p.setBrush(st::aiComposeTabsBg);
 	const auto radius = st::aiComposeTabsRadius;
@@ -1120,7 +1120,7 @@ int ComposeAiPreviewCard::resizeGetHeight(int newWidth) {
 
 void ComposeAiPreviewCard::paintEvent(QPaintEvent *e) {
 	Painter p(this);
-	PainterHighQualityEnabler hq(p);
+	auto hq = PainterHighQualityEnabler(p);
 	p.setPen(Qt::NoPen);
 	p.setBrush(st::aiComposeCardBg);
 	p.drawRoundedRect(
@@ -2051,30 +2051,10 @@ void ComposeAiContent::showError(const QString &error) {
 	updateTitles();
 	notifyReadyChanged();
 	refreshLayout();
-	if (error == u"AICOMPOSE_FLOOD_PREMIUM"_q) {
-		const auto show = Main::MakeSessionShow(
-			_box->uiShow(),
-			_session);
-		Settings::ShowPremiumPromoToast(
-			show,
-			ChatHelpers::ResolveWindowDefault(),
-			tr::lng_ai_compose_flood_text(
-				tr::now,
-				lt_link,
-				tr::link(tr::lng_ai_compose_flood_link(tr::now, tr::bold)),
-				tr::rich),
-			u"ai_compose"_q);
-		if (_premiumFlood) {
-			_premiumFlood();
-		}
-		return;
-	} else if (error == u"INPUT_TEXT_TOO_LONG"_q) {
-		_box->showToast(tr::lng_ai_compose_error_too_long(tr::now));
-		return;
+	ShowComposeAiError(Main::MakeSessionShow(_box->uiShow(), _session), error);
+	if (error == u"AICOMPOSE_FLOOD_PREMIUM"_q && _premiumFlood) {
+		_premiumFlood();
 	}
-	_box->showToast(error.isEmpty()
-		? tr::lng_ai_compose_error(tr::now)
-		: error);
 }
 
 void ComposeAiContent::notifyLoadingChanged() {
@@ -2321,11 +2301,11 @@ void ComposeAiBox(not_null<Ui::GenericBox*> box, ComposeAiBoxArgs &&args) {
 					auto item = base::make_unique_q<Menu::ItemWithCheck>(
 						(*contextMenu)->menu(),
 						st::popupMenuWithIcons.menu,
-						Ui::CreateChild<QAction>(
-							(*contextMenu)->menu().get()),
+						QString(),
+						nullptr,
 						nullptr,
 						nullptr);
-					item->action()->setText(label);
+					item->setText(label);
 					item->init(checked);
 					item->checkView()->checkedChanges(
 					) | rpl::on_next([=](bool toggled) {
@@ -2366,17 +2346,12 @@ void ComposeAiBox(not_null<Ui::GenericBox*> box, ComposeAiBoxArgs &&args) {
 			(*contextMenu)->addAction(base::make_unique_q<Ui::Menu::Action>(
 				(*contextMenu)->menu(),
 				st::menuWithIconsAttention,
-				Ui::Menu::CreateAction(
-					(*contextMenu)->menu().get(),
-					toneCopy.creator
-						? tr::lng_ai_compose_tone_delete(tr::now)
-						: tr::lng_ai_compose_tone_remove(tr::now),
-					[=] {
-						ConfirmDeleteAiTone(
-							box->uiShow(),
-							session,
-							toneCopy);
-					}),
+				toneCopy.creator
+					? tr::lng_ai_compose_tone_delete(tr::now)
+					: tr::lng_ai_compose_tone_remove(tr::now),
+				[=] {
+					ConfirmDeleteAiTone(box->uiShow(), session, toneCopy);
+				},
 				&st::menuIconDeleteAttention,
 				&st::menuIconDeleteAttention));
 			(*contextMenu)->popup(globalPos);
@@ -2611,6 +2586,28 @@ void ShowComposeAiBox(
 		std::shared_ptr<Ui::Show> show,
 		ComposeAiBoxArgs &&args) {
 	show->show(Box(ComposeAiBox, std::move(args)));
+}
+
+void ShowComposeAiError(
+		std::shared_ptr<Main::SessionShow> show,
+		const QString &error) {
+	if (error == u"AICOMPOSE_FLOOD_PREMIUM"_q) {
+		Settings::ShowPremiumPromoToast(
+			show,
+			ChatHelpers::ResolveWindowDefault(),
+			tr::lng_ai_compose_flood_text(
+				tr::now,
+				lt_link,
+				tr::link(tr::lng_ai_compose_flood_link(tr::now, tr::bold)),
+				tr::rich),
+			u"ai_compose"_q);
+	} else if (error == u"INPUT_TEXT_TOO_LONG"_q) {
+		show->showToast(tr::lng_ai_compose_error_too_long(tr::now));
+	} else {
+		show->showToast(error.isEmpty()
+			? tr::lng_ai_compose_error(tr::now)
+			: error);
+	}
 }
 
 } // namespace HistoryView::Controls

@@ -48,7 +48,7 @@ when running in Grok Build, read `.grok/commands/rebase.md`.
 - **Checkout kind.** In a native Windows checkout run git directly. In the
   WSL checkout reached through `\\wsl.localhost\...`, route every git command
   through `wsl.exe -d {distro} --cd /home/{user}/Telegram/tdesktop -- git ...`
-  per `AGENTS.md`; native Windows git over that UNC path fails with
+  per `.agents/shared/wsl-checkout.md`; native Windows git over that UNC path fails with
   `detected dubious ownership`.
 - **Line endings.** Keep each file's existing convention — CRLF in a native
   Windows checkout, LF in the WSL checkout — and never add a BOM. A
@@ -250,9 +250,12 @@ git add <file>
 ```
 
    In the native Windows checkout, a non-trivial `.cpp` resolution is worth the
-   ~11s single translation unit compile:
+   ~11s single translation unit compile, after the build-reservation wait from
+   `AGENTS.md` "### Build Commands" on its own line (a mid-rebase tree whose
+   helper predates `build-wait` only prints a usage error there):
 
 ```bash
+python .agents/skills/process-inbox/scripts/workspace.py build-wait
 "/c/Program Files/Microsoft Visual Studio/18/Community/MSBuild/Current/Bin/MSBuild.exe" \
   "C:\Telegram\tdesktop\out\Telegram\Telegram.vcxproj" \
   -t:ClCompile -p:SelectedFiles="C:\Telegram\tdesktop\Telegram\SourceFiles\<rel\path>.cpp" \

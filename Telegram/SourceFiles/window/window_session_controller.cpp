@@ -3590,7 +3590,7 @@ void SessionController::setActiveChatsFilter(
 	}
 	applyActiveChatsFilter(id);
 	closeNews();
-	if (adaptive().isOneColumn()) {
+	if (!GetEnhancedBool("hide_all_chats") && adaptive().isOneColumn()) {
 		clearSectionStack(params);
 	}
 }
@@ -3605,9 +3605,6 @@ void SessionController::applyActiveChatsFilter(FilterId id) {
 		closeForum();
 		closeFolder();
 		closeCommunity();
-	}
-	if (!GetEnhancedBool("hide_all_chats") && adaptive().isOneColumn()) {
-		clearSectionStack(params);
 	}
 }
 

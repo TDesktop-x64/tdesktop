@@ -4204,6 +4204,7 @@ void HistoryInner::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
 		//if (_dragStateItem->media() != nullptr && _dragStateItem->media()->document() != nullptr) {
 		//	HistoryView::AddStickerSetOwnerActions(_menu, _dragStateItem->media()->document(), _dragStateItem);
 		//}
+		const auto added = (_menu->items().size() > wasAmount);
 		HistoryView::AddSelectRestrictionAction(
 			_menu,
 			textItem ? textItem : _dragStateItem,

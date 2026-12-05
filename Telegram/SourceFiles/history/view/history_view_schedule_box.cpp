@@ -337,6 +337,10 @@ void ScheduleBox(
 			result.silentByDefault = button->silent();
 			return result;
 		},
+		sendAction,
+		nullptr,
+		nullptr,
+		1);
 
 	if (details.type == Type::ScheduledToUser) {
 		const auto sendUntilOnline = box->addTopButton(*style.topButtonStyle);

@@ -38,9 +38,11 @@ std::unique_ptr<tgcalls::GroupInstanceInterface> CreateInstance(
 		not_null<Main::Session*> session,
 		tgcalls::GroupInstanceDescriptor &&descriptor) {
 	using tgcalls::VideoContentType;
+	descriptor.outgoingAudioBitrateKbit = descriptor.customBitrate;
 	if (descriptor.videoContentType == VideoContentType::Generic) {
-		descriptor.dredFixedPacketLossPercent
-			= DredLossPercent(session);
+		descriptor.dredFixedPacketLossPercent = (descriptor.customBitrate > 32)
+			? 0
+			: DredLossPercent(session);
 		descriptor.dredReceiveEnabled = true;
 		descriptor.opusDnnWeights
 			= Core::App().calls().readVoipModel();

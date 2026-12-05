@@ -542,7 +542,7 @@ std::vector<Selector::Entry> Selector::FullList(const QString &now) {
 	add(tr::lng_font_default(tr::now));
 	add(tr::lng_font_system(tr::now), style::SystemFontTag());
 	for (const auto &family : families) {
-		if (database.isScalable(family)) {
+		if (!family.isEmpty() && database.isScalable(family)) {
 			result.push_back({ .id = family });
 		}
 	}

@@ -1074,6 +1074,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 "lng_settings_auto_night_warning" = "You have enabled auto-night mode. If you want to change the dark mode settings, you'll need to disable it first.";
 "lng_settings_auto_night_disable" = "Disable";
 "lng_settings_font_family" = "Font family";
+"lng_settings_monospace_font" = "Monospace font";
 
 "lng_settings_color_title" = "Color preview";
 "lng_settings_color_tab_profile" = "Profile";
@@ -8822,6 +8823,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 "lng_popular_apps_info_confirm" = "Understood";
 
 "lng_font_box_title" = "Choose font family";
+"lng_font_monospace_box_title" = "Choose monospace font";
+"lng_font_style" = "Font style";
+"lng_font_style_value" = "Font style: {style}";
+"lng_font_family_style" = "{family}, {style}";
 "lng_font_default" = "Default";
 "lng_font_system" = "System font";
 "lng_font_not_found" = "Font not found.";

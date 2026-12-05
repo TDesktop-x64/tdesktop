@@ -28,6 +28,9 @@ constexpr auto kInitialVideoQuality = 480; // Start with SD.
 constexpr auto kMinIvZoom = 25;
 constexpr auto kMaxIvZoom = 400;
 constexpr auto kLanguageCodesFormat = qint32(1);
+constexpr auto kMonospaceFontFamilyKey = "monospace-font-family";
+constexpr auto kFontStyleKey = "font-style";
+constexpr auto kMonospaceFontStyleKey = "monospace-font-style";
 
 [[nodiscard]] QString SerializeLanguage(QLocale::Language language) {
 	return (language > QLocale::C)
@@ -1584,6 +1587,30 @@ void Settings::writePrefImpl<QByteArray>(
 		std::string_view key,
 		QByteArray value) {
 	writePrefGeneric(key, value);
+}
+
+QString Settings::customFontStyle() {
+	return QString::fromUtf8(readPref<QByteArray>(kFontStyleKey));
+}
+
+void Settings::setCustomFontStyle(const QString &value) {
+	writePref<QByteArray>(kFontStyleKey, value.toUtf8());
+}
+
+QString Settings::customMonospaceFontStyle() {
+	return QString::fromUtf8(readPref<QByteArray>(kMonospaceFontStyleKey));
+}
+
+void Settings::setCustomMonospaceFontStyle(const QString &value) {
+	writePref<QByteArray>(kMonospaceFontStyleKey, value.toUtf8());
+}
+
+QString Settings::customMonospaceFontFamily() {
+	return QString::fromUtf8(readPref<QByteArray>(kMonospaceFontFamilyKey));
+}
+
+void Settings::setCustomMonospaceFontFamily(const QString &value) {
+	writePref<QByteArray>(kMonospaceFontFamilyKey, value.toUtf8());
 }
 
 QString Settings::getSoundPath(const QString &key) const {

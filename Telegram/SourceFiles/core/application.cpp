@@ -327,7 +327,12 @@ void Application::run() {
 
 	startLocalStorage();
 
-	style::SetCustomFont(settings().customFontFamily());
+	style::SetCustomFont(
+		settings().customFontFamily(),
+		settings().customFontStyle());
+	style::SetCustomMonospaceFont(
+		settings().customMonospaceFontFamily(),
+		settings().customMonospaceFontStyle());
 	style::internal::StartFonts();
 
 	if (!Test::ApplyStartupOverrides()) {

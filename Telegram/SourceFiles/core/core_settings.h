@@ -968,6 +968,14 @@ public:
 		_customFontFamily = value;
 	}
 
+	[[nodiscard]] QString customFontStyle();
+	void setCustomFontStyle(const QString &value);
+	[[nodiscard]] QString customMonospaceFontStyle();
+	void setCustomMonospaceFontStyle(const QString &value);
+
+	[[nodiscard]] QString customMonospaceFontFamily();
+	void setCustomMonospaceFontFamily(const QString &value);
+
 	[[nodiscard]] bool systemUnlockEnabled() const {
 		return _systemUnlockEnabled;
 	}

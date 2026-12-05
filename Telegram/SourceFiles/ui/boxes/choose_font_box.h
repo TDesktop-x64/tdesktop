@@ -11,10 +11,18 @@ namespace Ui {
 
 class GenericBox;
 
+struct FontSelection {
+	QString family;
+	QString style;
+
+	friend bool operator==(const FontSelection &, const FontSelection &) = default;
+};
+
 void ChooseFontBox(
 	not_null<GenericBox*> box,
 	Fn<QImage()> generatePreviewBg,
-	const QString &family,
-	Fn<void(QString)> save);
+	const FontSelection &font,
+	Fn<void(FontSelection)> save,
+	bool monospace);
 
 } // namespace Ui

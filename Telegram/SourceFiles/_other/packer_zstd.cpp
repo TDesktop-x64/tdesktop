@@ -77,7 +77,7 @@ int main(int argc, char *argv[]) {
 	}
 	prefix = name == "winarm" ? "tarm64upd"
 		: name == "win64" ? "tx64upd" : "tupdate";
-#elif defined Q_OS_MAC
+#elif defined Q_OS_MACOS
 	const auto name = parser.value("arch");
 	if (!name.isEmpty() && name != "x86_64" && name != "arm64") {
 		return fail(QStringLiteral("Invalid macOS architecture."));

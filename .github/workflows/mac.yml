@@ -49,7 +49,7 @@ jobs:
 
   macos:
     name: MacOS
-    runs-on: ${{ (github.event_name == 'pull_request' || startsWith(github.ref, 'refs/tags/') || github.ref == 'refs/heads/nightly') && 'depot-macos-latest' || 'macos-latest' }}
+    runs-on: ${{ github.server_url == 'https://github.com' && (github.event_name == 'pull_request' || startsWith(github.ref, 'refs/tags/') || github.ref == 'refs/heads/nightly') && 'depot-macos-latest' || 'macos-latest' }}
 
     strategy:
       matrix:
@@ -130,10 +130,8 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: TBuild/Libraries
-          key: ${{ runner.OS }}-${{ runner.arch }}-libs-v2-${{ env.TOOLCHAIN_KEY }}-${{ hashFiles(format('TBuild/{0}/{1}', env.REPO_NAME, env.PREPARE_PATH), format('TBuild/{0}/Telegram/build/qt_version.py', env.REPO_NAME), format('TBuild/{0}/Telegram/build/build_mac.py', env.REPO_NAME)) }}
-          restore-keys: |
-            ${{ runner.OS }}-${{ runner.arch }}-libs-v2-${{ env.TOOLCHAIN_KEY }}-
-            ${{ runner.OS }}-${{ runner.arch }}-libs-${{ env.TOOLCHAIN_KEY }}-
+          key: ${{ runner.OS }}-${{ runner.arch }}-libs-${{ env.TOOLCHAIN_KEY }}-${{ hashFiles(format('TBuild/{0}/{1}', env.REPO_NAME, env.PREPARE_PATH), format('TBuild/{0}/Telegram/build/qt_version.py', env.REPO_NAME), format('TBuild/{0}/Telegram/build/build_mac.py', env.REPO_NAME), format('TBuild/{0}/.github/workflows/mac.yml', env.REPO_NAME)) }}
+          restore-keys: ${{ runner.OS }}-${{ runner.arch }}-libs-${{ env.TOOLCHAIN_KEY }}-
 
       - name: Libraries.
         run: |
@@ -144,7 +142,7 @@ jobs:
               "$TBUILD/Libraries/cache_keys/tdesktop_rust"
           fi
 
-          "$TBUILD/$REPO_NAME/Telegram/build/prepare/mac.sh" skip-release silent
+          "$TBUILD/$REPO_NAME/Telegram/build/prepare/mac.sh" silent
 
       - name: Free up some disk space.
         run: bash "$TBUILD/$REPO_NAME/Telegram/build/prune_libraries.sh" "$TBUILD/Libraries" local -name '*.a' -o -name '*.h' -o -name '*.hpp' -o -name '*.inc' -o -name '*.cmake' -o -name '*.pc' -o -path '*/include/*' -o -path '*/objects-*' -o -path '*/cache_keys/*' -o -path '*/patches/*' -o -perm +111
@@ -163,9 +161,27 @@ jobs:
           path: TBuild/Libraries
           key: ${{ steps.cache-libs.outputs.cache-primary-key }}
 
+      - name: Prepare private packer header.
+        id: packer-private
+        if: env.ONLY_CACHE == 'false'
+        env:
+          PACKER_PRIVATE_HEADER: ${{ secrets.PACKER_PRIVATE_HEADER }}
+        run: |
+          : "${PACKER_PRIVATE_HEADER:?Missing required secret: PACKER_PRIVATE_HEADER}"
+
+          umask 077
+          mkdir -p "$TBUILD/DesktopPrivate"
+          printf '%s\n' "$PACKER_PRIVATE_HEADER" > "$TBUILD/DesktopPrivate/packer_private.h"
+
       - name: Telegram Desktop build.
         if: env.ONLY_CACHE == 'false'
+        env:
+          TDESKTOP_API_ID: ${{ secrets.TDESKTOP_API_ID }}
+          TDESKTOP_API_HASH: ${{ secrets.TDESKTOP_API_HASH }}
         run: |
+          : "${TDESKTOP_API_ID:?Missing required secret: TDESKTOP_API_ID}"
+          : "${TDESKTOP_API_HASH:?Missing required secret: TDESKTOP_API_HASH}"
+
           cd "$TBUILD/$REPO_NAME/Telegram"
 
           DEFINE=""
@@ -177,28 +193,96 @@ jobs:
             echo "ARTIFACT_NAME=Telegram" >> $GITHUB_ENV
           fi
 
+          cat > "$RUNNER_TEMP/strip-with-symbols" <<'EOF'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          if [[ "$1" == */TelegramWidgetHelper ]]; then
+            xcrun dsymutil "$1" -o "$1.dSYM"
+          fi
+          exec /usr/bin/strip "$@"
+          EOF
+          chmod +x "$RUNNER_TEMP/strip-with-symbols"
+
           ./configure.sh \
-          -D CMAKE_CONFIGURATION_TYPES=Debug \
+          -D CMAKE_CONFIGURATION_TYPES=Release \
+          -D "CMAKE_STRIP=$RUNNER_TEMP/strip-with-symbols" \
           -D CMAKE_COMPILE_WARNING_AS_ERROR=ON \
           -D CMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO \
-          -D TDESKTOP_API_TEST=ON \
+          -D "TDESKTOP_API_ID=$TDESKTOP_API_ID" \
+          -D "TDESKTOP_API_HASH=$TDESKTOP_API_HASH" \
+          -D DESKTOP_APP_USE_PACKAGED=OFF \
+          -D DESKTOP_APP_SPECIAL_TARGET=mac \
+          -D "DESKTOP_APP_MAC_ARCH=arm64;x86_64" \
           -D DESKTOP_APP_DISABLE_AUTOUPDATE=OFF \
           -D DESKTOP_APP_DISABLE_CRASH_REPORTS=OFF \
           $DEFINE
 
-          cmake --build ../out --config Debug --parallel
+          cmake --build ../out --config Release --parallel
 
-      - name: Move artifact.
-        if: env.UPLOAD_ARTIFACT == 'true'
+      - name: Remove private packer header.
+        if: always() && steps.packer-private.outcome == 'success'
+        run: rm -f "$TBUILD/DesktopPrivate/packer_private.h"
+
+      - name: Collect debugging symbols.
+        if: env.ONLY_CACHE == 'false' && env.UPLOAD_ARTIFACT == 'true'
         run: |
-          cd "$TBUILD/$REPO_NAME/out/Debug"
-          mkdir artifact
-          mv 64Gram.app artifact/
-          mv Updater artifact/
-      - uses: actions/upload-artifact@v7
-        if: env.UPLOAD_ARTIFACT == 'true'
-        name: Upload artifact.
+          cd "$TBUILD/$REPO_NAME/out/Release"
+          mkdir -p symbols
+          xcrun dsymutil 64Gram.app/Contents/MacOS/64Gram -o symbols/64Gram.app.dSYM
+          xcrun dsymutil Updater -o symbols/Updater.dSYM
+          cp -R TelegramWidgetHelper.dSYM symbols/
+          tar -czf 64Gram-symbols-macos-universal.tar.gz -C symbols .
+
+      - name: Upload debugging symbols.
+        if: env.ONLY_CACHE == 'false' && env.UPLOAD_ARTIFACT == 'true'
+        uses: actions/upload-artifact@v7
         with:
-          name: ${{ env.ARTIFACT_NAME }}
-          path: TBuild/${{ env.REPO_NAME }}/out/Debug/artifact/
-          retention-days: 1
+          name: 64Gram-symbols-macos-universal-${{ github.sha }}
+          path: TBuild/${{ env.REPO_NAME }}/out/Release/64Gram-symbols-macos-universal.tar.gz
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Prepare release packaging.
+        if: env.ONLY_CACHE == 'false' && env.UPLOAD_ARTIFACT == 'true'
+        run: |
+          cd "$TBUILD/$REPO_NAME"
+          python3 - <<'PY'
+          import os
+          import re
+          from pathlib import Path
+
+          header = Path('Telegram/SourceFiles/core/version.h').read_text(encoding='utf-8')
+          version = re.search(r'^constexpr auto AppVersionStr = "(\d+\.\d+\.\d+)";', header, re.MULTILINE)
+          pack_version = re.search(r'^constexpr auto AppVersion = (\d+);', header, re.MULTILINE)
+          if not version or not pack_version:
+              raise SystemExit('AppVersionStr or AppVersion was not found in version.h.')
+          with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as output:
+              output.write(f'RELEASE_VERSION={version[1]}\nPACK_VERSION={pack_version[1]}\n')
+          PY
+
+      - name: Package release artifacts.
+        if: env.ONLY_CACHE == 'false' && env.UPLOAD_ARTIFACT == 'true'
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/artifact"
+          cd "$TBUILD/$REPO_NAME/out/Release"
+          strip 64Gram.app/Contents/MacOS/64Gram \
+            64Gram.app/Contents/Frameworks/Updater \
+            64Gram.app/Contents/Helpers/crashpad_handler Updater
+
+          python3 "$TBUILD/$REPO_NAME/Telegram/build/sign_mac.py" --identity - "$PWD/64Gram.app"
+          codesign --force --verify --verbose --sign "-" Updater
+
+          hdiutil create -srcfolder 64Gram.app -nospotlight -layout NONE -fs HFS+ -format ULFO -ov \
+            "$GITHUB_WORKSPACE/artifact/64Gram_${RELEASE_VERSION}_mac.dmg"
+
+          ./Packer_zstd -path 64Gram.app -path Updater -version "$PACK_VERSION"
+          mv "tmacupd$PACK_VERSION" "$GITHUB_WORKSPACE/artifact/"
+
+      - uses: actions/upload-artifact@v7
+        if: env.ONLY_CACHE == 'false' && env.UPLOAD_ARTIFACT == 'true'
+        name: Upload release artifacts.
+        with:
+          name: 64Gram-macos-universal-${{ env.RELEASE_VERSION }}-${{ github.sha }}
+          path: artifact/
+          if-no-files-found: error
+          retention-days: 30

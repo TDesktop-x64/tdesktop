@@ -53,7 +53,7 @@ jobs:
 
   linux:
     name: Rocky Linux 8
-    runs-on: ${{ (github.event_name == 'pull_request' || startsWith(github.ref, 'refs/tags/') || github.ref == 'refs/heads/nightly') && 'depot-ubuntu-latest-16' || 'ubuntu-latest' }}
+    runs-on: ${{ github.server_url == 'https://github.com' && (github.event_name == 'pull_request' || startsWith(github.ref, 'refs/tags/') || github.ref == 'refs/heads/nightly') && 'depot-ubuntu-latest-16' || 'ubuntu-latest' }}
 
     strategy:
       matrix:
@@ -81,11 +81,12 @@ jobs:
           echo "CCACHE_DIR=$RUNNER_TEMP/.tdesktop-cache" >> $GITHUB_ENV
           cd Telegram/build/docker/centos_env
           poetry install
-          DOCKERFILE=$(DEBUG= LTO= poetry run gen_dockerfile)
+          DOCKERFILE=$(DEBUG= LTO=1 poetry run gen_dockerfile)
           echo "$DOCKERFILE" > Dockerfile
           rm -rf __pycache__
 
       - name: Free up some disk space.
+        if: github.server_url == 'https://github.com'
         uses: jlumbroso/free-disk-space@ceedf095f4ec1a097402bc6bd80831f2e1a6fde6
         with:
           tool-cache: true
@@ -159,9 +160,27 @@ jobs:
           key: ${{ runner.OS }}-tdesktop-${{ matrix.defines || 'null' }}-${{ github.run_id }}
           restore-keys: ${{ runner.OS }}-tdesktop-${{ matrix.defines || 'null' }}-
 
+      - name: Prepare private packer header.
+        id: packer-private
+        if: env.ONLY_CACHE == 'false'
+        env:
+          PACKER_PRIVATE_HEADER: ${{ secrets.PACKER_PRIVATE_HEADER }}
+        run: |
+          : "${PACKER_PRIVATE_HEADER:?Missing required secret: PACKER_PRIVATE_HEADER}"
+
+          umask 077
+          mkdir -p "$RUNNER_TEMP/DesktopPrivate"
+          printf '%s\n' "$PACKER_PRIVATE_HEADER" > "$RUNNER_TEMP/DesktopPrivate/packer_private.h"
+
       - name: Telegram Desktop build.
         if: env.ONLY_CACHE == 'false'
+        env:
+          TDESKTOP_API_ID: ${{ secrets.TDESKTOP_API_ID }}
+          TDESKTOP_API_HASH: ${{ secrets.TDESKTOP_API_HASH }}
         run: |
+          : "${TDESKTOP_API_ID:?Missing required secret: TDESKTOP_API_ID}"
+          : "${TDESKTOP_API_HASH:?Missing required secret: TDESKTOP_API_HASH}"
+
           DEFINE=""
           if [ -n "${{ matrix.defines }}" ]; then
             DEFINE="-D ${{ matrix.defines }}=ON"
@@ -177,18 +196,30 @@ jobs:
           -u $(id -u) \
           -v $PWD:/usr/src/tdesktop \
           -v ${{ env.CCACHE_DIR }}:/var/cache/ccache \
-          -e CONFIG=Debug \
+          -v "$RUNNER_TEMP/DesktopPrivate:/usr/src/DesktopPrivate:ro" \
+          -e CONFIG=Release \
           -e CCACHE_SLOPPINESS=pch_defines,time_macros \
           $IMAGE_TAG \
-          env -u CCACHE_DISABLE /usr/src/tdesktop/Telegram/build/docker/centos_env/build.sh \
-          -D CMAKE_CONFIGURATION_TYPES=Debug \
-          -D CMAKE_C_FLAGS_DEBUG="-O0 -fpch-preprocess" \
-          -D CMAKE_CXX_FLAGS_DEBUG="-O0 -fpch-preprocess" \
+          bash -e -c '
+            cd Telegram
+            ./configure.sh "$@"
+            CCACHE_DISABLE=1 cmake --build ../out --config "$CONFIG" --target Packer_zstd
+            env -u CCACHE_DISABLE cmake --build ../out --config "$CONFIG"
+          ' -- \
+          -D CMAKE_CONFIGURATION_TYPES=Release \
           -D CMAKE_COMPILE_WARNING_AS_ERROR=ON \
-          -D TDESKTOP_API_TEST=ON \
+          -D "TDESKTOP_API_ID=$TDESKTOP_API_ID" \
+          -D "TDESKTOP_API_HASH=$TDESKTOP_API_HASH" \
+          -D DESKTOP_APP_USE_PACKAGED=OFF \
+          -D DESKTOP_APP_SPECIAL_TARGET=linux \
+          -D DESKTOP_APP_ENABLE_LTO=ON \
           -D DESKTOP_APP_DISABLE_AUTOUPDATE=OFF \
           -D DESKTOP_APP_DISABLE_CRASH_REPORTS=OFF \
           $DEFINE
+
+      - name: Remove private packer header.
+        if: always() && steps.packer-private.outcome == 'success'
+        run: rm -f "$RUNNER_TEMP/DesktopPrivate/packer_private.h"
 
       - name: Count ccache misses.
         id: ccache-stats
@@ -219,7 +250,7 @@ jobs:
       - name: Check.
         if: env.ONLY_CACHE == 'false'
         run: |
-          filePath="out/Debug/64Gram"
+          filePath="out/Release/64Gram"
           if test -f "$filePath"; then
             echo "Build successfully done! :)"
 
@@ -230,16 +261,68 @@ jobs:
             exit 1
           fi
 
-      - name: Move artifact.
-        if: env.UPLOAD_ARTIFACT == 'true'
+      - name: Collect debugging symbols.
+        if: env.ONLY_CACHE == 'false' && env.UPLOAD_ARTIFACT == 'true'
         run: |
-          cd out/Debug
-          mkdir artifact
-          mv {64Gram,Updater} artifact/
-      - uses: actions/upload-artifact@v7
-        if: env.UPLOAD_ARTIFACT == 'true'
-        name: Upload artifact.
+          cd out/Release
+          mkdir -p symbols/TelegramHelpers
+          cp 64Gram Updater symbols/
+          cp TelegramHelpers/TelegramWidgetHelper symbols/TelegramHelpers/
+          tar -czf 64Gram-symbols-linux-x64.tar.gz -C symbols .
+
+      - name: Upload debugging symbols.
+        if: env.ONLY_CACHE == 'false' && env.UPLOAD_ARTIFACT == 'true'
+        uses: actions/upload-artifact@v7
         with:
-          name: ${{ env.ARTIFACT_NAME }}
-          path: out/Debug/artifact/
-          retention-days: 1
+          name: 64Gram-symbols-linux-x64-${{ github.sha }}
+          path: out/Release/64Gram-symbols-linux-x64.tar.gz
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Prepare release packaging.
+        if: env.ONLY_CACHE == 'false' && env.UPLOAD_ARTIFACT == 'true'
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+          from pathlib import Path
+
+          header = Path('Telegram/SourceFiles/core/version.h').read_text(encoding='utf-8')
+          version = re.search(r'^constexpr auto AppVersionStr = "(\d+\.\d+\.\d+)";', header, re.MULTILINE)
+          pack_version = re.search(r'^constexpr auto AppVersion = (\d+);', header, re.MULTILINE)
+          if not version or not pack_version:
+              raise SystemExit('AppVersionStr or AppVersion was not found in version.h.')
+          with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as output:
+              output.write(f'RELEASE_VERSION={version[1]}\nPACK_VERSION={pack_version[1]}\n')
+          PY
+
+          command -v zip >/dev/null || sudo apt-get install -y zip
+
+      - name: Package release artifacts.
+        if: env.ONLY_CACHE == 'false' && env.UPLOAD_ARTIFACT == 'true'
+        run: |
+          mkdir -p artifact
+          docker run --rm \
+            -u "$(id -u):$(id -g)" \
+            -v "$PWD:/usr/src/tdesktop" \
+            -w /usr/src/tdesktop/out/Release \
+            -e PACK_VERSION \
+            "$IMAGE_TAG" \
+            bash -e -c '
+              strip --strip-all 64Gram Updater
+              ./Packer_zstd -path 64Gram -path Updater -path TelegramHelpers -version "$PACK_VERSION"
+              mv "tlinuxupd$PACK_VERSION" /usr/src/tdesktop/artifact/
+            '
+
+          cd out/Release
+          zip -r "$GITHUB_WORKSPACE/artifact/64Gram_${RELEASE_VERSION}_linux.zip" \
+            64Gram Updater TelegramHelpers/TelegramWidgetHelper
+
+      - uses: actions/upload-artifact@v7
+        if: env.ONLY_CACHE == 'false' && env.UPLOAD_ARTIFACT == 'true'
+        name: Upload release artifacts.
+        with:
+          name: 64Gram-linux-x64-${{ env.RELEASE_VERSION }}-${{ github.sha }}
+          path: artifact/
+          if-no-files-found: error
+          retention-days: 30

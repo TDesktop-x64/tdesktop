@@ -53,13 +53,12 @@ jobs:
 
   windows:
     name: Windows
-    runs-on: ${{ (github.event_name == 'pull_request' || startsWith(github.ref, 'refs/tags/') || github.ref == 'refs/heads/nightly') && 'depot-windows-latest-16' || 'windows-latest' }}
+    runs-on: ${{ github.server_url == 'https://github.com' && (github.event_name == 'pull_request' || startsWith(github.ref, 'refs/tags/') || github.ref == 'refs/heads/nightly') && 'depot-windows-latest-16' || 'windows-latest' }}
 
     env:
       ARTIFACT_NAME: "Telegram x64"
       UPLOAD_ARTIFACT: "true"
       ONLY_CACHE: "false"
-      PREPARE_PATH: "Telegram/build/prepare/prepare.py"
 
     defaults:
       run:
@@ -67,6 +66,7 @@ jobs:
 
     steps:
       - name: Clean up preinstalled software.
+        if: github.server_url == 'https://github.com'
         shell: pwsh
         run: |
           $before = (Get-PSDrive C).Free / 1GB
@@ -134,10 +134,6 @@ jobs:
           echo "Patching CMake module: $CMAKE_MSVC_MODULE"
           sed -i '/CMAKE_${lang}_FLAGS_DEBUG_INIT/s/${_Zi}//' "$CMAKE_MSVC_MODULE"
 
-          echo "$(sha256sum $TBUILD/$REPO_NAME/$PREPARE_PATH | awk '{ print $1 }')" >> CACHE_KEY.txt
-          echo "$SDK" >> CACHE_KEY.txt
-          echo "CACHE_KEY=$(sha256sum CACHE_KEY.txt | awk '{ print $1 }')" >> $GITHUB_ENV
-
           echo "Configurate git for cherry-picks."
           git config --global user.email "you@example.com"
           git config --global user.name "Sample"
@@ -148,6 +144,14 @@ jobs:
           arch: x64
           sdk: ${{ env.SDK }}
           toolset: "14.44"
+
+      - name: Compute dependency cache key.
+        shell: bash
+        env:
+          DEPENDENCY_KEY: ${{ hashFiles(format('TBuild/{0}/Telegram/build/prepare/**', env.REPO_NAME), format('TBuild/{0}/Telegram/build/*.py', env.REPO_NAME), format('TBuild/{0}/Telegram/build/prune_libraries.sh', env.REPO_NAME), format('TBuild/{0}/cmake/external/angle/qt.cmake', env.REPO_NAME), format('TBuild/{0}/.github/workflows/win.yml', env.REPO_NAME)) }}
+        run: |
+          printf '%s\n' "$DEPENDENCY_KEY" "$SDK" "$VCToolsVersion" "$(cmake --version)" \
+          | sha256sum | awk '{ print "CACHE_KEY=" $1 }' >> "$GITHUB_ENV"
 
       - name: NuGet sources.
         run: |
@@ -173,21 +177,11 @@ jobs:
       - name: Libraries.
         run: |
           set CARGO_INCREMENTAL=0
-          %TBUILD%\%REPO_NAME%\Telegram\build\prepare\win.bat skip-release silent
-
-      - name: Read build configuration.
-        shell: bash
-        run: |
-          API="-D TDESKTOP_API_TEST=ON"
-          if [ $GITHUB_REF == 'refs/heads/nightly' ]; then
-            echo "Use the open credentials."
-            API="-D TDESKTOP_API_ID=611335 -D TDESKTOP_API_HASH=d524b414d21f4d37f08684c1df41ac9c"
-          fi
-          echo "TDESKTOP_BUILD_API=$API" >> $GITHUB_ENV
+          %TBUILD%\%REPO_NAME%\Telegram\build\prepare\win.bat silent
 
       - name: Free up some disk space.
         shell: bash
-        run: bash "$TBUILD/$REPO_NAME/Telegram/build/prune_libraries.sh" "$LibrariesPath" tdesktop_rust/out -name '*.lib' -o -name '*.a' -o -name '*.exe' -o -name '*.h' -o -name '*.hpp' -o -name '*.inc' -o -name '*.cmake' -o -name '*.pc' -o -path '*/include/*' -o -path '*/objects-*' -o -path '*/cache_keys/*' -o -path '*/patches/*' -o -path '*/nv-codec-headers/*' -o -path '*/src/wallet_engine/*'
+        run: bash "$TBUILD/$REPO_NAME/Telegram/build/prune_libraries.sh" "$LibrariesPath" tdesktop_rust/out -name '*.lib' -o -name '*.a' -o -name '*.exe' -o -name '*.h' -o -name '*.hpp' -o -name '*.inc' -o -name '*.cmake' -o -name '*.pc' -o -path '*/include/*' -o -path '*/objects-*' -o -path '*/cache_keys/*' -o -path '*/patches/*' -o -path '*/nv-codec-headers/*' -o -path './gas-preprocessor/*' -o -path './qt6_windows7/*' -o -path '*/src/wallet_engine/*'
 
       - name: Save ThirdParty cache.
         if: steps.cache-third-party.outputs.cache-hit != 'true'
@@ -203,33 +197,141 @@ jobs:
           path: TBuild/Libraries/win64
           key: ${{ steps.cache-libs.outputs.cache-primary-key }}
 
+      - name: Prepare private packer header.
+        id: packer-private
+        if: env.ONLY_CACHE == 'false'
+        shell: pwsh
+        env:
+          PACKER_PRIVATE_HEADER: ${{ secrets.PACKER_PRIVATE_HEADER }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:PACKER_PRIVATE_HEADER)) {
+            throw 'Missing required secret: PACKER_PRIVATE_HEADER'
+          }
+
+          $privateDirectory = Join-Path $env:TBUILD 'DesktopPrivate'
+          New-Item -ItemType Directory -Path $privateDirectory -Force | Out-Null
+          [System.IO.File]::WriteAllText(
+            (Join-Path $privateDirectory 'packer_private.h'),
+            $env:PACKER_PRIVATE_HEADER,
+            [System.Text.UTF8Encoding]::new($false))
+
       - name: Telegram Desktop build.
         if: env.ONLY_CACHE == 'false'
+        env:
+          TDESKTOP_API_ID: ${{ secrets.TDESKTOP_API_ID }}
+          TDESKTOP_API_HASH: ${{ secrets.TDESKTOP_API_HASH }}
         run: |
+          @echo off
+          if not defined TDESKTOP_API_ID (
+            echo Missing required secret: TDESKTOP_API_ID
+            exit /b 1
+          )
+          if not defined TDESKTOP_API_HASH (
+            echo Missing required secret: TDESKTOP_API_HASH
+            exit /b 1
+          )
+
           cd %TBUILD%\%REPO_NAME%\Telegram
 
           call configure.bat ^
           x64 ^
-          %TDESKTOP_BUILD_API% ^
-          -D CMAKE_CONFIGURATION_TYPES=Debug ^
+          -D "TDESKTOP_API_ID=%TDESKTOP_API_ID%" ^
+          -D "TDESKTOP_API_HASH=%TDESKTOP_API_HASH%" ^
+          -D DESKTOP_APP_USE_PACKAGED=OFF ^
+          -D DESKTOP_APP_SPECIAL_TARGET=win64 ^
+          -D CMAKE_CONFIGURATION_TYPES=Release ^
           -D CMAKE_COMPILE_WARNING_AS_ERROR=ON ^
-          -D CMAKE_MSVC_DEBUG_INFORMATION_FORMAT= ^
           -D DESKTOP_APP_DISABLE_AUTOUPDATE=OFF ^
           -D DESKTOP_APP_DISABLE_CRASH_REPORTS=OFF
+          if errorlevel 1 exit /b 1
 
-          cmake --build ..\out --config Debug --parallel
+          cmake --build ..\out --config Release --parallel
 
-      - name: Move artifact.
-        if: (env.UPLOAD_ARTIFACT == 'true') || (github.ref == 'refs/heads/nightly')
+      - name: Remove private packer header.
+        if: always() && steps.packer-private.outcome == 'success'
+        shell: pwsh
+        run: Remove-Item -LiteralPath (Join-Path $env:TBUILD 'DesktopPrivate/packer_private.h') -Force
+
+      - name: Collect debugging symbols.
+        if: env.ONLY_CACHE == 'false' && (env.UPLOAD_ARTIFACT == 'true' || github.ref == 'refs/heads/nightly')
         run: |
-          set OUT=%TBUILD%\%REPO_NAME%\out\Debug
-          mkdir artifact
-          move %OUT%\64Gram.exe artifact/
-          move %OUT%\Updater.exe artifact/
-      - uses: actions/upload-artifact@v7
-        name: Upload artifact.
-        if: (env.UPLOAD_ARTIFACT == 'true') || (github.ref == 'refs/heads/nightly')
+          set "OUT=%TBUILD%\%REPO_NAME%\out\Release"
+          mkdir symbols\modules\x64
+          for %%F in (64Gram.exe 64Gram.pdb Updater.exe Updater.pdb) do (
+            copy /b "%OUT%\%%F" symbols\ || exit /b 1
+          )
+          for %%F in (TelegramWidgetHelper.exe TelegramWidgetHelper.pdb) do (
+            copy /b "%OUT%\modules\x64\%%F" symbols\modules\x64\ || exit /b 1
+          )
+
+      - name: Upload debugging symbols.
+        if: env.ONLY_CACHE == 'false' && (env.UPLOAD_ARTIFACT == 'true' || github.ref == 'refs/heads/nightly')
+        uses: actions/upload-artifact@v7
         with:
-          name: ${{ env.ARTIFACT_NAME }}
+          name: 64Gram-symbols-windows-x64-${{ github.sha }}
+          path: symbols/
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Prepare release packaging.
+        if: env.ONLY_CACHE == 'false' && (env.UPLOAD_ARTIFACT == 'true' || github.ref == 'refs/heads/nightly')
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $source = Join-Path $env:TBUILD $env:REPO_NAME
+          $versionHeader = Get-Content -LiteralPath (Join-Path $source 'Telegram/SourceFiles/core/version.h') -Raw
+          if ($versionHeader -notmatch '(?m)^constexpr auto AppVersionStr = "(\d+\.\d+\.\d+)";') {
+            throw 'AppVersionStr was not found in version.h.'
+          }
+          "RELEASE_VERSION=$($Matches[1])" >> $env:GITHUB_ENV
+          if ($versionHeader -notmatch '(?m)^constexpr auto AppVersion = (\d+);') {
+            throw 'AppVersion was not found in version.h.'
+          }
+          "PACK_VERSION=$($Matches[1])" >> $env:GITHUB_ENV
+
+          $iscc = (Get-Command ISCC.exe -ErrorAction SilentlyContinue).Source
+          if (-not $iscc) {
+            $iscc = @(
+              "$env:ProgramFiles\Inno Setup 7\ISCC.exe"
+              "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+              "$env:ProgramFiles\Inno Setup 6\ISCC.exe"
+            ) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+          }
+          if (-not $iscc) { throw 'Inno Setup compiler was not found.' }
+          "ISCC=$iscc" >> $env:GITHUB_ENV
+
+          $sevenZip = (Get-Command 7z.exe -ErrorAction SilentlyContinue).Source
+          if (-not $sevenZip) {
+            $sevenZip = Join-Path $env:ProgramFiles '7-Zip/7z.exe'
+          }
+          if (-not (Test-Path -LiteralPath $sevenZip)) { throw '7-Zip was not found.' }
+          "SEVEN_ZIP=$sevenZip" >> $env:GITHUB_ENV
+
+          python -m pip install --disable-pip-version-check git-archive-all==1.23.1
+          if ($LASTEXITCODE -ne 0) { throw 'Could not install git-archive-all.' }
+
+      - name: Package release artifacts.
+        if: env.ONLY_CACHE == 'false' && (env.UPLOAD_ARTIFACT == 'true' || github.ref == 'refs/heads/nightly')
+        run: |
+          set "OUT=%TBUILD%\%REPO_NAME%\out\Release"
+          set "ARTIFACT_DIR=%GITHUB_WORKSPACE%\artifact"
+          mkdir "%ARTIFACT_DIR%" || exit /b 1
+          cd /d "%OUT%" || exit /b 1
+
+          "%ISCC%" /dMyAppVersion=%RELEASE_VERSION% /dMyAppVersionZero=%RELEASE_VERSION% /dMyAppVersionFull=%RELEASE_VERSION% "/dReleasePath=%OUT%" /dMyBuildTarget=win64 "/O%ARTIFACT_DIR%" "%TBUILD%\%REPO_NAME%\Telegram\build\setup.iss" || exit /b 1
+
+          "%SEVEN_ZIP%" a -tzip "%ARTIFACT_DIR%\64Gram_%RELEASE_VERSION%_x64.zip" 64Gram.exe Updater.exe "modules\x64\d3d\d3dcompiler_47.dll" "modules\x64\TelegramWidgetHelper.exe" -mx=7 -mm=Deflate64 || exit /b 1
+
+          Packer_zstd.exe -path 64Gram.exe -path Updater.exe -path "modules\x64\d3d\d3dcompiler_47.dll" -path "modules\x64\TelegramWidgetHelper.exe" -version %PACK_VERSION% || exit /b 1
+          move "tupdate%PACK_VERSION%" "%ARTIFACT_DIR%\" || exit /b 1
+
+          python -m git_archive_all -C "%TBUILD%\%REPO_NAME%" "%ARTIFACT_DIR%\64Gram-%RELEASE_VERSION%-full.tar.gz" || exit /b 1
+
+      - uses: actions/upload-artifact@v7
+        name: Upload release artifacts.
+        if: env.ONLY_CACHE == 'false' && (env.UPLOAD_ARTIFACT == 'true' || github.ref == 'refs/heads/nightly')
+        with:
+          name: 64Gram-windows-x64-${{ env.RELEASE_VERSION }}-${{ github.sha }}
           path: artifact\
-          retention-days: 1
+          if-no-files-found: error
+          retention-days: 30

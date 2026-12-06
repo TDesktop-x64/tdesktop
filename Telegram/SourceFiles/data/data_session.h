@@ -1064,6 +1064,10 @@ private:
 
 	int computeUnreadBadge(const Dialogs::UnreadState &state) const;
 	bool computeUnreadBadgeMuted(const Dialogs::UnreadState &state) const;
+	[[nodiscard]] Dialogs::UnreadState unreadBadgeState() const;
+	[[nodiscard]] Dialogs::UnreadState unreadBadgeStateIgnoreOne(
+		Dialogs::Key key) const;
+	[[nodiscard]] Dialogs::UnreadState archiveOnlyUnreadState() const;
 
 	void applyDialog(Folder *requestFolder, const MTPDdialog &data);
 	void applyDialog(

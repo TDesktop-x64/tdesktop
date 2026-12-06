@@ -239,7 +239,7 @@ QString RowAccessibilityName(
 		}
 	}
 
-	const auto badges = row->entry()->chatListBadgesState();
+	const auto badges = DisplayedBadgesState(row->entry());
 	if (badges.unreadCounter > 0) {
 		parts << tr::lng_sr_chat_unread(
 			tr::now,
@@ -397,7 +397,7 @@ QString SubItemValue(
 		}
 		return {};
 	case SubItem::Unread: {
-		const auto badges = row->entry()->chatListBadgesState();
+		const auto badges = DisplayedBadgesState(row->entry());
 		if (badges.unreadCounter > 0) {
 			return tr::lng_sr_chat_unread(
 				tr::now,

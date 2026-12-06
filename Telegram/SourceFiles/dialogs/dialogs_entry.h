@@ -237,4 +237,9 @@ auto Entry::unreadStateChangeNotifier(bool required) {
 	});
 }
 
+[[nodiscard]] bool IsInArchive(not_null<const Entry*> entry);
+[[nodiscard]] bool IsOnlyInArchive(not_null<const Entry*> entry);
+[[nodiscard]] bool HideUnreadInArchive(not_null<const Entry*> entry);
+[[nodiscard]] BadgesState DisplayedBadgesState(not_null<const Entry*> entry);
+
 } // namespace Dialogs

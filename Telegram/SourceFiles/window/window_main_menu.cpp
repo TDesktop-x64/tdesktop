@@ -570,7 +570,7 @@ void MainMenu::setupArchive() {
 	}) | rpl::flatten_latest() | rpl::to_empty) | rpl::map([=] {
 		const auto loaded = folder();
 		const auto state = loaded
-			? loaded->chatListBadgesState()
+			? Dialogs::DisplayedBadgesState(loaded)
 			: Dialogs::BadgesState();
 		return Badge::UnreadBadge{ state.unreadCounter, true };
 	}));

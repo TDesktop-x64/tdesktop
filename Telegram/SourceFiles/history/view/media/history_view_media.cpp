@@ -245,7 +245,7 @@ bool Media::hasPurchasedTag() const {
 }
 
 void Media::drawPurchasedTag(
-		Painter &p,
+		QPainter &p,
 		QRect outer,
 		const PaintContext &context) const {
 	const auto purchased = parent()->enforcePurchasedTag();
@@ -376,7 +376,7 @@ void Media::fillImageSpoiler(
 }
 
 void Media::drawSpoilerTag(
-		Painter &p,
+		QPainter &p,
 		not_null<MediaSpoiler*> spoiler,
 		std::unique_ptr<MediaSpoilerTag> &tag,
 		QRect rthumb,
@@ -438,7 +438,7 @@ void Media::drawSpoilerTag(
 			QImage::Format_ARGB32_Premultiplied);
 		cache.setDevicePixelRatio(ratio);
 		cache.fill(Qt::black);
-		auto p = Painter(&cache);
+		auto p = QPainter(&cache);
 		auto hq = PainterHighQualityEnabler(p);
 		p.drawImage(
 			QRect(
@@ -449,7 +449,6 @@ void Media::drawSpoilerTag(
 			bg);
 		p.fillRect(QRect(QPoint(), size), darken);
 		p.setPen(fg);
-		p.setTextPalette(st->priceTagTextPalette());
 		if (iconSkip) {
 			st::mediaMenuIconStealth.paint(
 				p,
@@ -458,7 +457,13 @@ void Media::drawSpoilerTag(
 				size.width(),
 				fg);
 		}
-		text.draw(p, iconSkip - outer.x(), -outer.y(), width);
+		text.draw(
+			p,
+			{
+				.position = { iconSkip - outer.x(), -outer.y() },
+				.availableWidth = width,
+				.palette = &st->priceTagTextPalette(),
+			});
 		p.end();
 
 		tag->darken = darken;

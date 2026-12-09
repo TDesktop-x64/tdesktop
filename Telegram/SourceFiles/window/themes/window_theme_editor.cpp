@@ -543,12 +543,19 @@ void Editor::Inner::selectSkipPage(int delta, int direction) {
 }
 
 void Editor::Inner::paintEvent(QPaintEvent *e) {
-	Painter p(this);
+	auto p = QPainter(this);
 
 	p.setFont(st::boxTitleFont);
 	p.setPen(st::windowFg);
 	if (!_newRows->isHidden()) {
-		p.drawTextLeft(st::themeEditorMargin.left(), _existingRows->y() + _existingRows->height() + st::boxTitlePosition.y(), width(), tr::lng_theme_editor_new_keys(tr::now));
+		Ui::DrawTextLeft(
+			p,
+			st::themeEditorMargin.left(),
+			_existingRows->y()
+				+ _existingRows->height()
+				+ st::boxTitlePosition.y(),
+			width(),
+			tr::lng_theme_editor_new_keys(tr::now));
 	}
 }
 
@@ -906,13 +913,18 @@ void Editor::focusInEvent(QFocusEvent *e) {
 }
 
 void Editor::paintEvent(QPaintEvent *e) {
-	Painter p(this);
+	auto p = QPainter(this);
 
 	p.fillRect(e->rect(), st::dialogsBg);
 
 	p.setFont(st::boxTitleFont);
 	p.setPen(st::windowFg);
-	p.drawTextLeft(st::themeEditorMargin.left(), st::themeEditorMargin.top(), width(), tr::lng_theme_editor_title(tr::now));
+	Ui::DrawTextLeft(
+		p,
+		st::themeEditorMargin.left(),
+		st::themeEditorMargin.top(),
+		width(),
+		tr::lng_theme_editor_title(tr::now));
 }
 
 void Editor::closeWithConfirmation() {

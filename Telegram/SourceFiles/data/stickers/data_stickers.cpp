@@ -14,8 +14,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "boxes/abstract_box.h" // Ui::show().
 #include "boxes/premium_limits_box.h"
 #include "chat_helpers/compose/compose_show.h"
-#include "core/application.h"
-#include "core/core_settings.h"
+#include "data/stickers/data_stickers_settings.h"
 #include "data/data_document.h"
 #include "data/data_premium_limits.h"
 #include "data/data_session.h"
@@ -145,7 +144,7 @@ void RemoveFromSet(
 		}
 		++i;
 	}
-	if (set->stickers.empty()) {
+	if (set->stickers.empty() && !set->locked) {
 		sets.erase(it);
 	}
 }
@@ -251,6 +250,17 @@ void Stickers::notifyUpdated(StickersType type) {
 	_updated.fire_copy(type);
 }
 
+std::optional<int> Stickers::archivedCount(StickersType type) const {
+	const auto i = _archivedCounts.find(type);
+	return (i != end(_archivedCounts))
+		? std::optional(i->second)
+		: std::nullopt;
+}
+
+void Stickers::setArchivedCount(StickersType type, int count) {
+	_archivedCounts[type] = count;
+}
+
 rpl::producer<StickersType> Stickers::updated() const {
 	return _updated.events();
 }
@@ -279,6 +289,14 @@ void Stickers::notifySavedGifsUpdated() {
 
 rpl::producer<> Stickers::savedGifsUpdated() const {
 	return _savedGifsUpdated.events();
+}
+
+void Stickers::notifySetCreated(uint64 setId) {
+	_setCreated.fire(std::move(setId));
+}
+
+rpl::producer<uint64> Stickers::setCreated() const {
+	return _setCreated.events();
 }
 
 void Stickers::notifyStickerSetInstalled(uint64 setId) {
@@ -468,12 +486,15 @@ void Stickers::applyArchivedResult(
 
 	auto masksCount = 0;
 	auto stickersCount = 0;
+	auto emojiCount = 0;
 	for (const auto &data : v) {
 		const auto set = feedSet(data);
 		if (set->flags & SetFlag::NotLoaded) {
 			setsToRequest.insert(set->id, set->accessHash);
 		}
 		if (set->type() == StickersType::Emoji) {
+			emojiSetsOrderRef().removeOne(set->id);
+			++emojiCount;
 			continue;
 		}
 		const auto isMasks = (set->type() == StickersType::Masks);
@@ -500,6 +521,11 @@ void Stickers::applyArchivedResult(
 		session().local().writeArchivedMasks();
 	}
 
+	if (emojiCount) {
+		session().local().writeInstalledCustomEmoji();
+		notifyUpdated(StickersType::Emoji);
+	}
+
 	// TODO async toast.
 	Ui::Toast::Show(Ui::Toast::Config{
 		.text = { tr::lng_stickers_packs_archived(tr::now) },
@@ -513,6 +539,178 @@ void Stickers::applyArchivedResult(
 	}
 	if (masksCount) {
 		notifyUpdated(StickersType::Masks);
+	}
+}
+
+void Stickers::removeFromInstalled(
+		StickersType type,
+		const StickersSetsOrder &ids,
+		Removal removal) {
+	const auto emoji = (type == StickersType::Emoji);
+	const auto masks = (type == StickersType::Masks);
+	auto &order = emoji
+		? emojiSetsOrderRef()
+		: masks ? maskSetsOrderRef() : setsOrderRef();
+	auto &archived = masks
+		? archivedMaskSetsOrderRef()
+		: archivedSetsOrderRef();
+	auto updated = false;
+	auto writeRecent = false;
+	for (const auto id : ids) {
+		const auto i = sets().find(id);
+		if (i == sets().end() || i->second->type() != type) {
+			continue;
+		}
+		const auto set = i->second.get();
+		order.removeOne(id);
+		if (removal == Removal::Archive) {
+			set->flags |= SetFlag::Archived;
+			if (!emoji) {
+				archived.removeOne(id);
+				archived.push_front(id);
+			}
+		} else {
+			set->flags &= ~SetFlag::Installed;
+			set->installDate = 0;
+			auto &recent = getRecentPack();
+			const auto removed = recent.removeIf([&](const auto &entry) {
+				return set->stickers.contains(entry.first);
+			});
+			writeRecent |= (removed > 0);
+		}
+		updated = true;
+	}
+	if (!updated) {
+		return;
+	}
+	if (emoji) {
+		session().local().writeInstalledCustomEmoji();
+	} else if (masks) {
+		session().local().writeInstalledMasks();
+		if (removal == Removal::Archive) {
+			session().local().writeArchivedMasks();
+		}
+	} else {
+		session().local().writeInstalledStickers();
+		if (removal == Removal::Archive) {
+			session().local().writeArchivedStickers();
+		}
+	}
+	if (writeRecent) {
+		session().saveSettings();
+	}
+	notifyUpdated(type);
+}
+
+void Stickers::deleteLocally(StickersType type, uint64 setId) {
+	const auto emoji = (type == StickersType::Emoji);
+	const auto masks = (type == StickersType::Masks);
+	const auto i = _sets.find(setId);
+	const auto set = (i != end(_sets)) ? i->second.get() : nullptr;
+	const auto flags = set ? set->flags : StickersSetFlags();
+	auto &installed = emoji
+		? _emojiSetsOrder
+		: masks ? _maskSetsOrder : _setsOrder;
+	auto &archived = masks ? _archivedMaskSetsOrder : _archivedSetsOrder;
+	auto &featured = emoji ? _featuredEmojiSetsOrder : _featuredSetsOrder;
+	installed.removeAll(setId);
+	const auto wasArchived = archived.removeAll(setId)
+		|| (flags & SetFlag::Archived);
+	const auto wasFeatured = featured.removeAll(setId)
+		|| (flags & SetFlag::Featured);
+	if (wasArchived) {
+		if (const auto count = archivedCount(type)) {
+			setArchivedCount(type, std::max(0, *count - 1));
+		}
+	}
+	const auto belongs = [&](not_null<DocumentData*> document) {
+		const auto sticker = document->sticker();
+		return (sticker && sticker->set.id == setId)
+			|| (set && set->stickers.contains(document));
+	};
+	const auto prune = [&](uint64 specialId) {
+		const auto j = _sets.find(specialId);
+		if (j == end(_sets)) {
+			return false;
+		}
+		const auto pack = j->second->stickers;
+		auto changed = false;
+		for (const auto document : pack) {
+			if (belongs(document)) {
+				RemoveFromSet(_sets, document, specialId);
+				changed = true;
+			}
+		}
+		return changed;
+	};
+	auto &local = session().local();
+	if (getRecentPack().removeIf([&](const auto &item) {
+		return belongs(item.first);
+	})) {
+		session().saveSettings();
+	}
+	prune(CustomSetId);
+	const auto recent = prune(
+		masks ? CloudRecentAttachedSetId : CloudRecentSetId);
+	if (recent) {
+		if (masks) {
+			local.writeRecentMasks();
+		} else {
+			local.writeRecentStickers();
+		}
+	}
+	if (prune(FavedSetId)) {
+		local.writeFavedStickers();
+	}
+	if (set) {
+		set->flags &= ~(SetFlag::Installed
+			| SetFlag::Archived
+			| SetFlag::Featured
+			| SetFlag::Unread
+			| SetFlag::AmCreator);
+		set->installDate = 0;
+		set->stickers.clear();
+		set->covers.clear();
+		set->emoji.clear();
+		set->dates.clear();
+		set->count = 0;
+	}
+	if (emoji) {
+		local.writeInstalledCustomEmoji();
+	} else if (masks) {
+		local.writeInstalledMasks();
+	} else {
+		local.writeInstalledStickers();
+	}
+	if (wasArchived && !emoji) {
+		masks ? local.writeArchivedMasks() : local.writeArchivedStickers();
+	}
+	if (wasFeatured) {
+		if (emoji) {
+			local.writeFeaturedCustomEmoji();
+		} else {
+			local.writeFeaturedStickers();
+		}
+		if (flags & SetFlag::Unread) {
+			const auto count = featuredSetsUnreadCount();
+			setFeaturedSetsUnreadCount(std::max(0, count - 1));
+		}
+	}
+	if (recent) {
+		notifyRecentUpdated(type);
+	}
+	notifyUpdated(type);
+	_setDeleted.fire(std::move(setId));
+}
+
+rpl::producer<uint64> Stickers::setDeleted() const {
+	return _setDeleted.events();
+}
+
+void Stickers::archiveLocally(uint64 setId) {
+	const auto i = sets().find(setId);
+	if (i != sets().end()) {
+		removeFromInstalled(i->second->type(), { setId }, Removal::Archive);
 	}
 }
 
@@ -556,7 +754,13 @@ void Stickers::installLocally(uint64 setId) {
 			sets.erase(customIt);
 		}
 	}
-	session().local().writeInstalledStickers();
+	if (isEmoji) {
+		session().local().writeInstalledCustomEmoji();
+	} else if (isMasks) {
+		session().local().writeInstalledMasks();
+	} else {
+		session().local().writeInstalledStickers();
+	}
 	if (!isMasks && (changedFlags & SetFlag::Unread)) {
 		if (isEmoji) {
 			session().local().writeFeaturedCustomEmoji();
@@ -1333,6 +1537,12 @@ std::vector<not_null<DocumentData*>> Stickers::getListByEmoji(
 		std::vector<EmojiPtr> emoji,
 		uint64 seed,
 		bool forceAllResults) {
+	const auto suggestions = forceAllResults
+		? StickerSuggestions::All
+		: GetStickerSuggestions();
+	if (suggestions == StickerSuggestions::None) {
+		return {};
+	}
 	auto all = base::flat_set<EmojiPtr>();
 	for (const auto &one : emoji) {
 		all.emplace(one->original());
@@ -1436,7 +1646,7 @@ std::vector<not_null<DocumentData*>> Stickers::getListByEmoji(
 		session().api().requestStickerSets();
 	}
 
-	if (forceAllResults || Core::App().settings().suggestStickersByEmoji()) {
+	if (suggestions == StickerSuggestions::All) {
 		const auto key = ranges::accumulate(
 			all,
 			QString(),
@@ -1595,10 +1805,7 @@ not_null<StickersSet*> Stickers::feedSet(const MTPStickerSet &info) {
 				| SetFlag::Special
 				| SetFlag::Installed);
 		set->flags = flags | clientFlags;
-		const auto installDate = data.vinstalled_date();
-		set->installDate = installDate
-			? (installDate->v ? installDate->v : base::unixtime::now())
-			: TimeId(0);
+		set->installDate = data.vinstalled_date().value_or_empty();
 		if (set->count != data.vcount().v
 			|| set->hash != data.vhash().v
 			|| set->emoji.empty()) {
@@ -1612,7 +1819,8 @@ not_null<StickersSet*> Stickers::feedSet(const MTPStickerSet &info) {
 	set->setThumbnail(thumbnail, thumbnailType);
 	set->thumbnailDocumentId = data.vthumb_document_id().value_or_empty();
 	auto changedFlags = (oldFlags ^ set->flags);
-	if (changedFlags & SetFlag::Archived) {
+	if ((changedFlags & SetFlag::Archived)
+		&& set->type() != StickersType::Emoji) {
 		const auto isMasks = (set->type() == StickersType::Masks);
 		auto &archivedOrder = isMasks
 			? archivedMaskSetsOrderRef()

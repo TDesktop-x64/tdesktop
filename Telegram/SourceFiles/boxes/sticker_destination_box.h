@@ -7,15 +7,16 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #pragma once
 
-#include <QtCore/QByteArray>
-#include <QtCore/QSize>
-#include <QtGui/QImage>
+#include "data/data_types.h"
 
-namespace Ui {
+namespace ChatHelpers {
+class Show;
+} // namespace ChatHelpers
 
-[[nodiscard]] int SvgPreviewBytesLimit();
-[[nodiscard]] QImage RenderSvgPreview(
-	const QByteArray &bytes,
-	QSize maxSize);
+namespace Api {
 
-} // namespace Ui
+void ChooseStickerDestination(
+	std::shared_ptr<ChatHelpers::Show> show,
+	Fn<void(StickerSetIdentifier, QString)> chosen);
+
+} // namespace Api

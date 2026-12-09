@@ -10,6 +10,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/runtime_composer.h"
 #include "history/view/media/history_view_file.h"
 
+class QPainter;
+
 struct HistoryDocumentNamed;
 struct HistoryDocumentThumbed;
 
@@ -35,11 +37,15 @@ public:
 		not_null<DocumentData*> document);
 	~Document();
 
+	void hideCornerDownload() {
+		_hideCornerDownload = true;
+	}
+
 	bool hideMessageText() const override {
 		return false;
 	}
 
-	void draw(Painter &p, const PaintContext &context) const override;
+	void draw(QPainter &p, const PaintContext &context) const override;
 	TextState textState(QPoint point, StateRequest request) const override;
 	void updatePressed(QPoint point) override;
 
@@ -74,7 +80,7 @@ public:
 	int widenGroupingMaxWidth(int current, bool last) override;
 	int contributedMaxMonospaceWidth() const override;
 	void drawGrouped(
-		Painter &p,
+		QPainter &p,
 		const PaintContext &context,
 		const QRect &geometry,
 		RectParts sides,
@@ -111,7 +117,7 @@ private:
 	};
 
 	void draw(
-		Painter &p,
+		QPainter &p,
 		const PaintContext &context,
 		int width,
 		LayoutMode mode,
@@ -148,11 +154,11 @@ private:
 
 	[[nodiscard]] bool downloadInCorner() const;
 	void drawCornerDownload(
-		Painter &p,
+		QPainter &p,
 		const PaintContext &context,
 		LayoutMode mode) const;
 	void paintPlaybackBlobs(
-		Painter &p,
+		QPainter &p,
 		const PaintContext &context,
 		QRect inner) const;
 	[[nodiscard]] TextState cornerDownloadTextState(
@@ -186,16 +192,17 @@ private:
 
 	mutable float64 _voiceHoverProgress = -1;
 
+	bool _hideCornerDownload = false;
 	bool _transcribedRound = false;
 
 };
 
 bool DrawThumbnailAsSongCover(
-	Painter &p,
+	QPainter &p,
 	const style::color &colored,
 	const std::shared_ptr<Data::DocumentMedia> &dataMedia,
 	const QRect &rect,
-	bool selected = false);
+	const style::color *selectionOverlay = nullptr);
 
 rpl::producer<> TTLVoiceStops(FullMsgId fullId);
 

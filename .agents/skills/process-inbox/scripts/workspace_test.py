@@ -2392,6 +2392,15 @@ save(record, start=start, end=end, cpu=spent - cpu, process_cpu=spent)
 if len(sys.argv) > 3:
 	time.sleep(float(sys.argv[3]))
 """
+LOCK_HOLDER_SCRIPT = """\
+import json, os, sys, time
+held, ready, seconds = sys.argv[1], sys.argv[2], float(sys.argv[3])
+with open(held, "wb"):
+	with open(ready + ".tmp", "w") as file:
+		json.dump({"pid": os.getpid()}, file)
+	os.replace(ready + ".tmp", ready)
+	time.sleep(seconds)
+"""
 SLEEPER_SOURCE = """\
 #include <errno.h>
 #include <stdlib.h>
@@ -3079,6 +3088,7 @@ class MechanicsTest(unittest.TestCase):
 				"name": "cmake.exe",
 				"executable": "C:/Tools/cmake.exe",
 				"command_line": f"cmake --build {build.as_posix()}",
+				"created": 1010,
 			},
 			{
 				"pid": 11,
@@ -3086,6 +3096,7 @@ class MechanicsTest(unittest.TestCase):
 				"name": "cl.exe",
 				"executable": "C:/Tools/cl.exe",
 				"command_line": "cl @compile.rsp",
+				"created": 1011,
 			},
 			{
 				"pid": 12,
@@ -3093,6 +3104,7 @@ class MechanicsTest(unittest.TestCase):
 				"name": "mspdbsrv.exe",
 				"executable": "C:/Tools/mspdbsrv.exe",
 				"command_line": "mspdbsrv.exe",
+				"created": 1012,
 			},
 			{
 				"pid": 13,
@@ -3100,6 +3112,7 @@ class MechanicsTest(unittest.TestCase):
 				"name": "devenv.exe",
 				"executable": "C:/Tools/devenv.exe",
 				"command_line": "devenv.exe",
+				"created": 1013,
 			},
 			{
 				"pid": 14,
@@ -3107,6 +3120,7 @@ class MechanicsTest(unittest.TestCase):
 				"name": "Telegram.exe",
 				"executable": str(exe),
 				"command_line": str(exe),
+				"created": 1014,
 			},
 			{
 				"pid": 15,
@@ -3114,14 +3128,21 @@ class MechanicsTest(unittest.TestCase):
 				"name": "Telegram.exe",
 				"executable": "C:/Users/test/Telegram Desktop/Telegram.exe",
 				"command_line": "Telegram.exe",
+				"created": 1015,
 			},
 		]
-		selected = workspace.recoverable_build_processes(
-			records,
-			build,
-			exe,
-			{12, 13},
-		)
+		with mock.patch.object(
+			workspace,
+			"process_sequence_number",
+			create=True,
+			side_effect=lambda pid, created: created,
+		):
+			selected = workspace.recoverable_build_processes(
+				records,
+				build,
+				exe,
+				{12: 1012, 13: 1013},
+			)
 		self.assertEqual(
 			{process["pid"]: process["reason"] for process in selected},
 			{
@@ -3129,6 +3150,104 @@ class MechanicsTest(unittest.TestCase):
 				11: "verified-build-process-descendant",
 				12: "direct-build-artifact-holder",
 				14: "exact-checkout-executable",
+			},
+		)
+
+	def test_build_lock_recovery_skips_another_build_trees_processes(self):
+		build = Path(
+			"C:/Telegram/twin/out" if os.name == "nt" else "/Telegram/twin/out"
+		)
+		root = build.as_posix()
+		windows = root.replace("/", "\\")
+		checkout = build.parent.as_posix()
+		project = "Telegram/Telegram.vcxproj"
+		commands = {
+			20: f"MSBuild.exe {checkout}/out-timing/{project} -m",
+			21: "cl.exe @compile.rsp",
+			22: f'MSBuild.exe "{checkout}/out timing/{project}"',
+			23: f"MSBuild.exe {root}/../out-timing/{project}",
+			24: subprocess.list2cmdline([
+				"cmake.exe",
+				f"{checkout}/out\u00a0timing/{project}",
+			]),
+			25: subprocess.list2cmdline([
+				"MSBuild.exe",
+				f'/p:Note="{checkout}/out timing/{project}"',
+			]),
+			26: subprocess.list2cmdline([
+				"cmake.exe",
+				f"-DNOTE=built from {root}/Telegram",
+			]),
+			30: f"cmake.exe --build {root} --config Debug",
+			31: f'MSBuild.exe "{root}/{project}"',
+			32: f'link.exe @"{root}/Telegram/link.rsp"',
+			33: f'cl.exe /Fo"{windows}\\Telegram\\Debug\\\\" /c',
+			34: subprocess.list2cmdline([
+				"cmake.exe",
+				'-DNOTE=say "hi',
+				f"-B{root}",
+				f"-S{checkout}",
+			]),
+			35: f"link.exe {windows}\\Debug\\*.obj",
+			40: subprocess.list2cmdline([
+				"cmake.exe",
+				f"-S{checkout}",
+				f"-B{checkout}/out-timing",
+				f"-DCMAKE_PREFIX_PATH={checkout}/out-timing"
+				";D:/sdk/../../out/deps",
+			]),
+			41: "MSBuild.exe cmTC_1.vcxproj",
+			42: subprocess.list2cmdline([
+				"MSBuild.exe",
+				f"{checkout}/out-timing/Telegram/gen/ui/Telegram.vcxproj",
+				f"/p:OutDir={checkout}/out-timing/"
+				",IntDir=../../../out/obj/",
+			]),
+			43: "cl.exe @compile.rsp",
+			44: subprocess.list2cmdline([
+				"MSBuild.exe",
+				f"{checkout}/out-timing/Telegram/gen/ui/Telegram.vcxproj",
+				f"/dl:{checkout}/out-timing/Central.dll"
+				"*../../../out/Forward.dll",
+			]),
+			45: "cl.exe @compile.rsp",
+			46: subprocess.list2cmdline([
+				"cmake.exe",
+				f"-S{checkout}",
+				f"-B{checkout}/out-timing",
+				f"-DCMAKE_PREFIX_PATH={root}/..;{checkout}/out-timing/deps",
+			]),
+			47: "MSBuild.exe ALL_BUILD.vcxproj",
+			48: "cl.exe @compile.rsp",
+		}
+		records = [
+			{
+				"pid": pid,
+				"parent_pid": {
+					21: 20, 41: 40, 43: 42, 45: 44, 47: 46, 48: 47,
+				}.get(pid, 1),
+				"name": command_line.split()[0].casefold(),
+				"executable": "C:/Tools/" + command_line.split()[0],
+				"command_line": command_line,
+				"created": 1000 + pid,
+			}
+			for pid, command_line in commands.items()
+		]
+		selected = workspace.recoverable_build_processes(
+			records,
+			build,
+			build / "Debug/Telegram.exe",
+			{},
+		)
+		self.assertEqual(
+			{process["pid"]: process["reason"] for process in selected},
+			{
+				30: "exact-build-tree-command",
+				31: "exact-build-tree-command",
+				32: "exact-build-tree-command",
+				33: "exact-build-tree-command",
+				34: "exact-build-tree-command",
+				35: "exact-build-tree-command",
 			},
 		)
 
@@ -3148,23 +3267,39 @@ class MechanicsTest(unittest.TestCase):
 			obj.parent.mkdir(parents=True)
 			exe.write_bytes(b"exe")
 			obj.write_bytes(b"obj")
-			records = [{
-				"pid": 22,
-				"parent_pid": 1,
-				"name": "mspdbsrv.exe",
-				"executable": "C:/Tools/mspdbsrv.exe",
-				"command_line": "mspdbsrv.exe",
-			}]
+			records = [
+				{
+					"pid": 21,
+					"parent_pid": 1,
+					"name": "Telegram.exe",
+					"executable": str(exe),
+					"command_line": str(exe),
+					"created": 1021,
+				},
+				{
+					"pid": 22,
+					"parent_pid": 1,
+					"name": "mspdbsrv.exe",
+					"executable": "C:/Tools/mspdbsrv.exe",
+					"command_line": "mspdbsrv.exe",
+					"created": 1022,
+				},
+			]
 			with (
 				mock.patch.object(
 					workspace,
-					"kill_processes_with_executable",
+					"processes_with_executable",
 					return_value=[21],
 				),
 				mock.patch.object(
 					workspace,
+					"windows_process_snapshot",
+					return_value=(0, {21: {"created": 1021}}),
+				),
+				mock.patch.object(
+					workspace,
 					"locking_process_ids",
-					side_effect=[([22], None), ([], None)],
+					side_effect=[({22: 1022}, None), ({}, None)],
 				),
 				mock.patch.object(
 					workspace,
@@ -3174,12 +3309,10 @@ class MechanicsTest(unittest.TestCase):
 				mock.patch.object(
 					workspace,
 					"terminate_process_ids",
-					return_value=[{
-						**records[0],
-						"reason": "direct-build-artifact-holder",
-						"stopped": True,
-						"error": None,
-					}],
+					side_effect=lambda processes: [
+						{**process, "stopped": True, "error": None}
+						for process in processes
+					],
 				) as terminate,
 			):
 				result = run_command(
@@ -3204,8 +3337,11 @@ class MechanicsTest(unittest.TestCase):
 			self.assertFalse(exe.exists())
 			self.assertFalse(obj.exists())
 			self.assertEqual(
-				{process["pid"] for process in terminate.call_args.args[0]},
-				{22},
+				[
+					{process["pid"] for process in call.args[0]}
+					for call in terminate.call_args_list
+				],
+				[{21}, {22}],
 			)
 
 	def test_build_lock_recovery_rejects_artifact_outside_build_tree(self):
@@ -3345,13 +3481,13 @@ class MechanicsTest(unittest.TestCase):
 			with (
 				mock.patch.object(
 					workspace,
-					"kill_processes_with_executable",
+					"processes_with_executable",
 					return_value=[],
 				),
 				mock.patch.object(
 					workspace,
 					"locking_process_ids",
-					side_effect=[([], None), ([], None)],
+					side_effect=[({}, None), ({}, None)],
 				),
 				mock.patch.object(
 					workspace,
@@ -3411,13 +3547,13 @@ class MechanicsTest(unittest.TestCase):
 			with (
 				mock.patch.object(
 					workspace,
-					"kill_processes_with_executable",
+					"processes_with_executable",
 					return_value=[],
 				),
 				mock.patch.object(
 					workspace,
 					"locking_process_ids",
-					side_effect=[([], None), ([], None)],
+					side_effect=[({}, None), ({}, None)],
 				),
 				mock.patch.object(
 					workspace,
@@ -3456,6 +3592,18 @@ class MechanicsTest(unittest.TestCase):
 			tree = self.failed_build_tree(Path(temporary).resolve())
 			log = tree.build / "failed.log"
 			outside_project = tree.source / "Telegram" / "Outside.vcxproj"
+			debug = tree.watch_obj.parent
+			legend = tree.source / "Telegram" / "boxes" / "keys_legend.cpp"
+			legend_obj = debug / "Boxes" / "Keys_Legend.CPP.obj"
+			attributed = tree.watch.parents[1] / "boxes" / "keys_legend.cpp"
+			with (debug / "Telegram.tlog" / "Cl.items.tlog").open(
+				"a", encoding="utf-8",
+			) as tlog:
+				tlog.write(f"{attributed};{legend_obj}\n")
+			untraced = tree.build / "Telegram" / "lib_untraced.vcxproj"
+			uncompiled = tree.watch.parents[1] / "mtproto" / "session_engine.cpp"
+			cache = tree.build / "CMakeCache.txt"
+			configured = cache.read_text(encoding="utf-8")
 			cases = {
 				"neither": (None, "--artifact or --failed-log"),
 				"missing": ("", "log not found"),
@@ -3496,6 +3644,29 @@ class MechanicsTest(unittest.TestCase):
 					f" [{tree.project}]\n",
 					"No Debug compile item",
 				),
+				"unmapped in a subfolder": (
+					f"{legend}(1,1): error C3859: Failed to create virtual"
+					f" memory for PCH [{tree.project}]\n",
+					"No Debug compile item",
+				),
+				"untraced project": (
+					f"{tree.source / 'Telegram' / 'untraced.cpp'}(1,1): error"
+					f" C3859: Failed to create virtual memory for PCH"
+					f" [{untraced}]\n",
+					"No Debug compile item",
+				),
+				"unreadable subfolder": (
+					f"{uncompiled}(9,10): fatal error C1083: Cannot open include"
+					" file: 'mtproto_engine.h': No such file or directory"
+					f" [{tree.project}]\n",
+					"No Debug compile item",
+				),
+				"short layout": (
+					f"{uncompiled}(9,10): fatal error C1083: Cannot open include"
+					" file: 'mtproto_engine.h': No such file or directory"
+					f" [{tree.project}]\n",
+					"No Debug compile item",
+				),
 				"outside project": (
 					f"{tree.watch}(1,1): error C3859: Failed to create virtual"
 					f" memory for PCH [{outside_project}]\n",
@@ -3512,6 +3683,21 @@ class MechanicsTest(unittest.TestCase):
 					"not UTF-8 text",
 				),
 			}
+			objects = {
+				"unmapped": debug / "unlisted.obj",
+				"unmapped in a subfolder": legend_obj,
+				"unreadable subfolder": debug / "mtproto" / "session_engine.obj",
+				"short layout": tree.project.parent / ".o" / "5a6b7c8d.obj",
+			}
+			blocked = {"unreadable subfolder": debug / "mtproto"}
+			layouts = {"short layout": "CMAKE_INTERMEDIATE_DIR_STRATEGY:STRING=Short\n"}
+			listing = os.scandir
+
+			def scandir(path="."):
+				if Path(path) == blocked.get(name):
+					raise PermissionError(f"Permission denied: {path}")
+				return listing(path)
+
 			for name, (content, message) in cases.items():
 				with self.subTest(case=name):
 					log.unlink(missing_ok=True)
@@ -3519,11 +3705,27 @@ class MechanicsTest(unittest.TestCase):
 						log.write_bytes(content)
 					elif content:
 						log.write_text(content, encoding="utf-8")
+					cache.write_text(
+						configured + layouts.get(name, ""), encoding="utf-8",
+					)
+					possible = objects.get(name)
+					if possible is not None:
+						possible.parent.mkdir(exist_ok=True)
+						possible.write_bytes(b"x")
 					with (
+						mock.patch.object(os, "scandir", side_effect=scandir),
 						mock.patch.object(
 							workspace,
 							"kill_processes_with_executable",
 						) as kill,
+						mock.patch.object(
+							workspace,
+							"processes_with_executable",
+						) as executables,
+						mock.patch.object(
+							workspace,
+							"windows_process_snapshot",
+						) as snapshot,
 						mock.patch.object(
 							workspace,
 							"locking_process_ids",
@@ -3544,6 +3746,8 @@ class MechanicsTest(unittest.TestCase):
 							wait=0,
 						)
 					kill.assert_not_called()
+					executables.assert_not_called()
+					snapshot.assert_not_called()
 					holders.assert_not_called()
 					terminate.assert_not_called()
 					for path in (
@@ -3554,6 +3758,651 @@ class MechanicsTest(unittest.TestCase):
 						tree.outside,
 					):
 						self.assertTrue(path.is_file())
+					if possible is not None:
+						self.assertTrue(possible.is_file())
+						possible.unlink()
+
+	def test_build_lock_recovery_deletes_nothing_for_a_unit_that_never_compiled(self):
+		with tempfile.TemporaryDirectory() as temporary:
+			tree = self.failed_build_tree(Path(temporary).resolve())
+			uncompiled = tree.watch.parents[1] / "mtproto" / "session_engine.cpp"
+			log = tree.build / "failed.log"
+			log.write_text(
+				f"{tree.watch}(1,1): error C3859: Failed to create virtual"
+				f" memory for PCH [{tree.project}]\n"
+				f"{uncompiled}(9,10): fatal error C1083: Cannot open include"
+				" file: 'mtproto_engine.h': No such file or directory"
+				f" [{tree.project}]\n",
+				encoding="utf-8",
+			)
+			with (
+				mock.patch.object(
+					workspace,
+					"processes_with_executable",
+					return_value=[],
+				),
+				mock.patch.object(
+					workspace,
+					"locking_process_ids",
+					side_effect=[({}, None), ({}, None)],
+				),
+				mock.patch.object(
+					workspace,
+					"windows_process_records",
+					return_value=[],
+				),
+				mock.patch.object(
+					workspace,
+					"terminate_process_ids",
+					return_value=[],
+				),
+			):
+				result = run_command(
+					workspace.command_build_lock_recover,
+					source_root=str(tree.source),
+					build_root=str(tree.build),
+					exe=str(tree.exe),
+					artifact=None,
+					failed_log=[str(log)],
+					wait=0,
+				)
+			self.assertTrue(result["safe_to_retry"])
+			self.assertEqual(
+				[Path(path) for path in result["failed_sources"]],
+				[tree.watch, uncompiled],
+			)
+			self.assertEqual(
+				[Path(path) for path in result["uncompiled_sources"]],
+				[uncompiled],
+			)
+			self.assertEqual(
+				[Path(path) for path in result["artifacts"]],
+				[tree.watch_obj],
+			)
+			self.assertEqual(
+				[Path(path) for path in result["deleted"]],
+				[tree.watch_obj],
+			)
+			for path in (
+				tree.exe,
+				tree.runtime_obj,
+				tree.unrelated_obj,
+				tree.release_obj,
+				tree.host_obj,
+				tree.outside,
+			):
+				self.assertTrue(path.is_file())
+
+	def test_build_lock_recovery_stops_only_the_processes_it_identified(self):
+		with tempfile.TemporaryDirectory() as temporary:
+			source = Path(temporary).resolve() / "source"
+			build = source / "out"
+			exe = build / "Debug" / "Telegram.exe"
+			obj = build / "Telegram.dir" / "locked.obj"
+			for path in (exe, obj):
+				path.parent.mkdir(parents=True)
+				path.write_bytes(b"x")
+			(build / "CMakeCache.txt").write_text(
+				f"CMAKE_HOME_DIRECTORY:INTERNAL={source}\n",
+				encoding="utf-8",
+			)
+			started = 134_100_000_000_000_000
+			records = [
+				{
+					"pid": 200,
+					"parent_pid": 1,
+					"name": "mspdbsrv.exe",
+					"executable": "C:/Tools/mspdbsrv.exe",
+					"command_line": "mspdbsrv.exe",
+					"created": started + 1,
+				},
+				{
+					"pid": 210,
+					"parent_pid": 1,
+					"name": "link.exe",
+					"executable": "C:/Tools/link.exe",
+					"command_line": "link.exe @link.rsp",
+					"created": started + 2,
+				},
+				{
+					"pid": 300,
+					"parent_pid": 1,
+					"name": "cmake.exe",
+					"executable": "C:/Tools/cmake.exe",
+					"command_line": subprocess.list2cmdline(
+						["cmake.exe", "--build", build.as_posix()],
+					),
+					"created": started + 3,
+				},
+				{
+					"pid": 301,
+					"parent_pid": 300,
+					"name": "cl.exe",
+					"executable": "C:/Tools/cl.exe",
+					"command_line": "cl.exe @compile.rsp",
+					"created": started + 4,
+				},
+			]
+			natives = {
+				100: (0x2C4, started + (1 << 32)),
+				200: (0x2C8, started + 60_000_000),
+				210: (0x2CC, started + 2),
+				300: (0x2D0, started + 60_000_001),
+				301: (0x2D4, started + 60_000_002),
+			}
+			handles = dict(natives.values())
+
+			def process_times(handle, creation, *others):
+				creation.dwHighDateTime = handles[handle] >> 32
+				creation.dwLowDateTime = handles[handle] & 0xFFFFFFFF
+				return 1
+
+			kernel32 = SimpleNamespace(
+				OpenProcess=mock.Mock(
+					side_effect=lambda access, inherit, pid: natives[pid][0],
+				),
+				GetProcessTimes=mock.Mock(side_effect=process_times),
+				TerminateProcess=mock.Mock(return_value=1),
+				CloseHandle=mock.Mock(return_value=1),
+			)
+			bare_stops = []
+
+			def run(argv, **kwargs):
+				self.assertEqual(argv[:2], ["taskkill", "/PID"])
+				bare_stops.append(int(argv[2]))
+				return subprocess.CompletedProcess(argv, 0, "", "")
+
+			with (
+				mock.patch.object(workspace, "source_root", return_value=source),
+				mock.patch.object(
+					workspace, "processes_with_executable", return_value=[100],
+				),
+				mock.patch.object(
+					workspace,
+					"windows_process_snapshot",
+					return_value=(0, {100: {"created": started}}),
+				),
+				mock.patch.object(
+					workspace,
+					"process_sequence_number",
+					create=True,
+					side_effect=lambda pid, created: created,
+				),
+				mock.patch.object(
+					workspace.os,
+					"kill",
+					side_effect=lambda pid, number: bare_stops.append(pid),
+				),
+				mock.patch.object(workspace.subprocess, "run", side_effect=run),
+				mock.patch.object(
+					workspace,
+					"locking_process_ids",
+					side_effect=[
+						({200: started + 1, 210: started + 2}, None),
+						({}, None),
+					],
+				),
+				mock.patch.object(
+					workspace, "windows_process_records", return_value=records,
+				),
+				mock.patch.object(
+					ctypes, "WinDLL", create=True, return_value=kernel32,
+				),
+			):
+				result = run_command(
+					workspace.command_build_lock_recover,
+					source_root=str(source),
+					build_root=str(build),
+					exe=str(exe),
+					artifact=[str(exe), str(obj)],
+					failed_log=None,
+					wait=0,
+				)
+			self.assertEqual(bare_stops, [])
+			opened = [call.args[2] for call in kernel32.OpenProcess.call_args_list]
+			closed = [call.args[0] for call in kernel32.CloseHandle.call_args_list]
+			self.assertEqual(sorted(opened), [100, 200, 210, 300, 301])
+			self.assertEqual(sorted(closed), sorted(handles))
+			self.assertEqual(
+				kernel32.TerminateProcess.call_args_list, [mock.call(0x2CC, 1)],
+			)
+			mismatch = "the pid belongs to another process now"
+			self.assertEqual(result["stopped_processes"][0], {
+				"pid": 100,
+				"created": started,
+				"reason": "exact-checkout-executable",
+				"stopped": False,
+				"error": mismatch,
+			})
+			self.assertEqual(
+				{
+					process["pid"]: (
+						process["reason"], process["stopped"], process["error"],
+					)
+					for process in result["stopped_processes"]
+				},
+				{
+					100: ("exact-checkout-executable", False, mismatch),
+					200: ("direct-build-artifact-holder", False, mismatch),
+					210: ("direct-build-artifact-holder", True, None),
+					300: ("exact-build-tree-command", False, mismatch),
+					301: ("verified-build-process-descendant", False, mismatch),
+				},
+			)
+			self.assertEqual(result["exact_exe_killed"], [])
+
+	def test_build_lock_recovery_retries_a_client_born_during_its_query(self):
+		secret = "fixture-only-secret"
+		with tempfile.TemporaryDirectory() as temporary:
+			source = Path(temporary).resolve() / "source"
+			build = source / "out"
+			exe = build / "Debug" / "Telegram.exe"
+			exe.parent.mkdir(parents=True)
+			(build / "CMakeCache.txt").write_text(
+				f"CMAKE_HOME_DIRECTORY:INTERNAL={source}\n",
+				encoding="utf-8",
+			)
+			records = [
+				{
+					"pid": 300,
+					"parent_pid": 1,
+					"name": "Telegram.exe",
+					"executable": str(exe),
+					"command_line": f'"{exe}" -- tg://socks?pass={secret}',
+					"created": 1300,
+				},
+				{
+					"pid": 304,
+					"parent_pid": 300,
+					"name": "MSBuild.exe",
+					"executable": "C:/Tools/MSBuild.exe",
+					"command_line": subprocess.list2cmdline([
+						"MSBuild.exe",
+						(source / "other-out" / "Telegram.vcxproj").as_posix(),
+					]),
+					"created": 1304,
+				},
+			]
+			client = {300: {"created": 1300}}
+			stops = []
+
+			def stop(processes):
+				stops.extend(process["pid"] for process in processes)
+				return [
+					{**process, "stopped": True, "error": None}
+					for process in processes
+				]
+
+			def kill(pids):
+				stops.extend(pids)
+				return pids
+
+			for snapshots, killed in (
+				([{}, client, client, client], [300]),
+				([{}, client, {}, client], []),
+			):
+				stops.clear()
+				exe.write_bytes(b"x")
+				with (
+					mock.patch.object(
+						workspace,
+						"source_root",
+						return_value=source,
+					),
+					mock.patch.object(
+						workspace,
+						"processes_with_executable",
+						return_value=[300],
+					),
+					mock.patch.object(
+						workspace,
+						"windows_process_snapshot",
+						side_effect=[(0, snapshot) for snapshot in snapshots],
+					),
+					mock.patch.object(
+						workspace,
+						"kill_process_ids",
+						side_effect=kill,
+					),
+					mock.patch.object(
+						workspace,
+						"locking_process_ids",
+						return_value=({}, None),
+					),
+					mock.patch.object(
+						workspace,
+						"windows_process_records",
+						return_value=records,
+					),
+					mock.patch.object(
+						workspace,
+						"process_sequence_number",
+						create=True,
+						side_effect=lambda pid, created: created,
+					),
+					mock.patch.object(
+						workspace,
+						"terminate_process_ids",
+						side_effect=stop,
+					),
+				):
+					result = run_command(
+						workspace.command_build_lock_recover,
+						source_root=str(source),
+						build_root=str(build),
+						exe=str(exe),
+						artifact=[str(exe)],
+						failed_log=None,
+						wait=0,
+					)
+				self.assertEqual(stops, killed)
+				self.assertEqual(result["exact_exe_killed"], killed)
+				self.assertEqual(result["stopped_processes"], [])
+				self.assertNotIn(secret, json.dumps(result))
+
+	def test_build_lock_recovery_reports_an_unverified_client_only_as_a_holder(self):
+		secret = "fixture-only-secret"
+		with tempfile.TemporaryDirectory() as temporary:
+			source = Path(temporary).resolve() / "source"
+			build = source / "out"
+			exe = build / "Debug" / "Telegram.exe"
+			exe.parent.mkdir(parents=True)
+			exe.write_bytes(b"x")
+			(build / "CMakeCache.txt").write_text(
+				f"CMAKE_HOME_DIRECTORY:INTERNAL={source}\n",
+				encoding="utf-8",
+			)
+			records = [
+				{
+					"pid": 300,
+					"parent_pid": 1,
+					"name": "Telegram.exe",
+					"executable": str(exe),
+					"command_line": f'"{exe}" -- tg://socks?pass={secret}',
+					"created": 1300,
+				},
+				{
+					"pid": 304,
+					"parent_pid": 300,
+					"name": "MSBuild.exe",
+					"executable": "C:/Tools/MSBuild.exe",
+					"command_line": subprocess.list2cmdline([
+						"MSBuild.exe",
+						(source / "other-out" / "Telegram.vcxproj").as_posix(),
+					]),
+					"created": 1304,
+				},
+				{
+					"pid": 800,
+					"parent_pid": 1,
+					"name": "cmake.exe",
+					"executable": "C:/Tools/cmake.exe",
+					"command_line": subprocess.list2cmdline(
+						["cmake.exe", "--build", build.as_posix()],
+					),
+					"created": 1800,
+				},
+			]
+			client = (0, {300: {"created": 1300}})
+			stops = []
+
+			def stop(processes):
+				stops.extend(process["pid"] for process in processes)
+				return [
+					{**process, "stopped": True, "error": None}
+					for process in processes
+				]
+
+			def kill(pids):
+				stops.extend(pids)
+				return pids
+
+			output = io.StringIO()
+			with (
+				mock.patch.object(workspace, "source_root", return_value=source),
+				mock.patch.object(
+					workspace,
+					"processes_with_executable",
+					side_effect=[[300], []],
+				),
+				mock.patch.object(
+					workspace,
+					"windows_process_snapshot",
+					side_effect=[(0, {}), MemoryError(), client, client],
+				) as snapshots,
+				mock.patch.object(workspace, "kill_process_ids", side_effect=kill),
+				mock.patch.object(
+					workspace,
+					"locking_process_ids",
+					return_value=({300: 1300}, None),
+				),
+				mock.patch.object(
+					workspace,
+					"windows_process_records",
+					return_value=records,
+				),
+				mock.patch.object(
+					workspace,
+					"process_sequence_number",
+					create=True,
+					side_effect=lambda pid, created: created,
+				),
+				mock.patch.object(
+					workspace,
+					"terminate_process_ids",
+					side_effect=stop,
+				),
+				mock.patch.object(
+					Path,
+					"unlink",
+					side_effect=PermissionError("held"),
+				),
+				mock.patch.object(workspace.time, "sleep"),
+				contextlib.redirect_stdout(output),
+				self.assertRaises(SystemExit) as exited,
+			):
+				workspace.command_build_lock_recover(SimpleNamespace(
+					source_root=str(source),
+					build_root=str(build),
+					exe=str(exe),
+					artifact=[str(exe)],
+					failed_log=None,
+					wait=0,
+				))
+			result = json.loads(output.getvalue())
+			self.assertEqual(exited.exception.code, 2)
+			self.assertEqual(stops, [800])
+			self.assertEqual(result["exact_exe_killed"], [])
+			self.assertEqual(
+				[process["pid"] for process in result["stopped_processes"]],
+				[800],
+			)
+			self.assertEqual(result["remaining_holders"], [{
+				"pid": 300,
+				"parent_pid": None,
+				"name": "",
+				"executable": "",
+				"command_line": "",
+				"created": 1300,
+			}])
+			self.assertNotIn(secret, output.getvalue())
+			self.assertEqual(snapshots.call_count, 4)
+
+	def test_build_lock_recovery_takes_a_holder_only_by_its_start_time(self):
+		build = Path(
+			"C:/Telegram/twin/out" if os.name == "nt" else "/Telegram/twin/out"
+		)
+		records = [
+			{
+				"pid": 20,
+				"parent_pid": 1,
+				"name": "mspdbsrv.exe",
+				"executable": "C:/Tools/mspdbsrv.exe",
+				"command_line": "mspdbsrv.exe",
+				"created": 1020,
+			},
+			{
+				"pid": 21,
+				"parent_pid": 1,
+				"name": "link.exe",
+				"executable": "C:/Tools/link.exe",
+				"command_line": "link.exe @link.rsp",
+				"created": 1021,
+			},
+		]
+		selected = workspace.recoverable_build_processes(
+			records,
+			build,
+			build / "Debug/Telegram.exe",
+			{20: 1020, 21: 1003},
+		)
+		self.assertEqual(
+			{process["pid"]: process["reason"] for process in selected},
+			{20: "direct-build-artifact-holder"},
+		)
+
+	def test_build_lock_recovery_takes_a_descendant_only_after_its_parent(self):
+		build = Path(
+			"C:/Telegram/twin/out" if os.name == "nt" else "/Telegram/twin/out"
+		)
+		records = [{
+			"pid": 30,
+			"parent_pid": 1,
+			"name": "cmake.exe",
+			"executable": "C:/Tools/cmake.exe",
+			"command_line": f"cmake --build {build.as_posix()}",
+			"created": 1030,
+		}]
+		for pid, created in ((31, 1029), (32, 1031), (33, 1032), (34, 1033)):
+			records.append({
+				"pid": pid,
+				"parent_pid": 30,
+				"name": "cl.exe",
+				"executable": "C:/Tools/cl.exe",
+				"command_line": "cl @compile.rsp",
+				"created": created,
+			})
+		sequences = {
+			(30, 1030): 500,
+			(31, 1029): 499,
+			(32, 1031): 501,
+			(33, 1032): 498,
+		}
+		with mock.patch.object(
+			workspace,
+			"process_sequence_number",
+			create=True,
+			side_effect=lambda pid, created: sequences.get((pid, created)),
+		):
+			selected = workspace.recoverable_build_processes(
+				records,
+				build,
+				build / "Debug/Telegram.exe",
+				{},
+			)
+		self.assertEqual(
+			{process["pid"]: process["reason"] for process in selected},
+			{
+				30: "exact-build-tree-command",
+				32: "verified-build-process-descendant",
+			},
+		)
+
+	def test_build_lock_recovery_records_only_identities_held_through_the_query(self):
+		rows = [
+			{
+				"ProcessId": pid,
+				"ParentProcessId": 4,
+				"Name": "cl.exe",
+				"ExecutablePath": "C:\\Tools\\cl.exe",
+				"CommandLine": f"cl.exe @{pid}.rsp",
+			}
+			for pid in (50, 51, 52, 53)
+		]
+		snapshots = [
+			{50: {"created": 1050}, 51: {"created": 1051}, 53: {"created": 1053}},
+			{50: {"created": 1050}, 51: {"created": 1061}, 52: {"created": 1062}},
+		]
+		events = []
+
+		def snapshot(size):
+			events.append("snapshot")
+			return size, snapshots.pop(0)
+
+		def run(argv, **kwargs):
+			events.append(argv[0])
+			return subprocess.CompletedProcess(argv, 0, json.dumps(rows), "")
+
+		with (
+			mock.patch.object(workspace.sys, "platform", "win32"),
+			mock.patch.object(
+				workspace, "windows_process_snapshot", side_effect=snapshot,
+			),
+			mock.patch.object(workspace.subprocess, "run", side_effect=run),
+		):
+			records = workspace.windows_process_records()
+		self.assertEqual(records, [{
+			"pid": 50,
+			"parent_pid": 4,
+			"name": "cl.exe",
+			"executable": "C:\\Tools\\cl.exe",
+			"command_line": "cl.exe @50.rsp",
+			"created": 1050,
+		}])
+		self.assertEqual(events, ["snapshot", "powershell", "snapshot"])
+
+	@needs_windows
+	def test_build_lock_recovery_stops_a_live_holder_by_its_identity(self):
+		temporary = tempfile.TemporaryDirectory()
+		self.addCleanup(temporary.cleanup)
+		root = Path(temporary.name).resolve()
+		script = root / "lock_holder.py"
+		script.write_text(LOCK_HOLDER_SCRIPT, encoding="utf-8")
+		held = root / "locked.obj"
+		ready = root / "lock_holder.json"
+		child = owned_process(self, [
+			getattr(sys, "_base_executable", sys.executable),
+			"-I",
+			str(script),
+			str(held),
+			str(ready),
+			str(3 * HOST_LOAD_FIXTURE_TIMEOUT),
+		])
+		deadline = time.monotonic() + HOST_LOAD_FIXTURE_TIMEOUT
+		while not ready.is_file():
+			if child.poll() is not None or time.monotonic() > deadline:
+				self.fail(f"holder {child.pid} never got ready: {child.poll()}")
+			time.sleep(0.01)
+		self.assertEqual(read_json(ready)["pid"], child.pid)
+		self.assertIsNone(child.poll())
+		holders, error = workspace.locking_process_ids([held])
+		records = {
+			record["pid"]: record
+			for record in workspace.windows_process_records()
+		}
+		self.assertIsNone(error)
+		self.assertIn(child.pid, records)
+		self.assertIn(os.getpid(), records)
+		record = records[child.pid]
+		own = records[os.getpid()]
+		self.assertEqual(holders.get(child.pid), record["created"])
+		older = workspace.process_sequence_number(own["pid"], own["created"])
+		newer = workspace.process_sequence_number(child.pid, record["created"])
+		self.assertIsInstance(older, int)
+		self.assertIsInstance(newer, int)
+		self.assertLess(older, newer)
+		self.assertIsNone(
+			workspace.process_sequence_number(child.pid, record["created"] + 1)
+		)
+		skipped = workspace.terminate_process_ids([
+			{**record, "created": record["created"] + 1},
+		])
+		self.assertFalse(skipped[0]["stopped"])
+		self.assertTrue(skipped[0]["error"])
+		self.assertIsNone(child.poll())
+		stopped = workspace.terminate_process_ids([record])
+		self.assertEqual(stopped, [{**record, "stopped": True, "error": None}])
+		self.assertEqual(child.wait(timeout=HOST_LOAD_FIXTURE_TIMEOUT), 1)
 
 	def test_parse_env_values_requires_name_value_pairs(self):
 		self.assertEqual(
@@ -8655,7 +9504,7 @@ class ProjectBranchTest(unittest.TestCase):
 		with self.assertRaises(workspace.WorkspaceError):
 			self.push(second, second_slot, "xps-second", TASK_B)
 
-	def advance_base(self):
+	def advance_base(self, name="base-module.txt", text="base\n"):
 		base = self.root / "base"
 		subprocess.run(
 			[
@@ -8666,8 +9515,8 @@ class ProjectBranchTest(unittest.TestCase):
 		)
 		git(base, "submodule", "update", "--quiet", "--init")
 		module = base / "dep"
-		write_file(module, "base-module.txt", "base\n")
-		git(module, "add", "base-module.txt")
+		write_file(module, name, text)
+		git(module, "add", name)
 		git(module, "commit", "-m", "Advance module")
 		git(module, "push", "--quiet", "origin", "HEAD:refs/heads/master")
 		write_file(base, "base.txt", "base\n")
@@ -8823,6 +9672,35 @@ class ProjectBranchTest(unittest.TestCase):
 			git(clone, "remote", "add", "origin", str(public))
 		return release
 
+	def stage_module_release(self, parent, change=None):
+		"""Stage a new dep commit on parent, also put on dep master, for public_release().
+
+		The commit is empty, or a cherry-pick of change.
+		"""
+		_, work = self.public_init()
+		module = work / "dep"
+		git(work, "submodule", "update", "--quiet", "--init")
+		git(module, "fetch", "--quiet", "origin")
+		git(module, "checkout", "--quiet", "--detach", parent)
+		if change is None:
+			git(module, "commit", "--quiet", "--allow-empty", "-m", "Release the module")
+		else:
+			git(module, "cherry-pick", change)
+		git(module, "push", "--quiet", "origin", "HEAD:refs/heads/master")
+		git(work, "add", "dep")
+		return git(module, "rev-parse", "HEAD")
+
+	def hand_module_commit(self, parent, text="hand\n", branch=PROJECT):
+		"""Push a commit made by hand on parent, adding hand.txt, to a dep branch."""
+		work = self.root / f"hand-{branch}"
+		git(self.root, "clone", "--quiet", str(self.dep), str(work))
+		git(work, "checkout", "--quiet", "--detach", parent)
+		write_file(work, "hand.txt", text)
+		git(work, "add", "hand.txt")
+		git(work, "commit", "--quiet", "-m", "Add hand.txt")
+		git(work, "push", "--quiet", "origin", f"HEAD:refs/heads/{branch}")
+		return git(work, "rev-parse", "HEAD")
+
 	def test_switch_moves_a_project_that_skipped_a_release_onto_dev(self):
 		first = self.clone("first")
 		slot = self.switch_slot()
@@ -8846,6 +9724,184 @@ class ProjectBranchTest(unittest.TestCase):
 		self.assertFalse((first / "private.txt").exists())
 		self.assertEqual(workspace.source_changed_paths(first), [])
 		self.assertIsNone(self.switch(first, slot, PROJECT)["base_refresh"])
+
+	def test_switch_recreates_a_deleted_project_branch_for_its_base_refresh(self):
+		first = self.clone("first")
+		slot = self.switch_slot()
+		write_project_task(slot, TASK_A, PROJECT, "approved", "2026-10-28")
+		commit_task(first, TASK_A, "first.txt", "first-module.txt")
+		git(first, "push", "--quiet", "private", f"HEAD:refs/heads/{PROJECT}")
+		release = self.public_release(first, alpha=False)
+		git(self.private, "update-ref", "-d", f"refs/heads/{PROJECT}")
+		git(first, "config", "remote.private.prune", "false")
+
+		refresh = self.switch(first, slot, PROJECT)["base_refresh"]
+		self.assertNotIn("error", refresh)
+		self.assertEqual(refresh["onto"], "origin/dev")
+		self.assertEqual(git(first, "rev-parse", "HEAD^"), release)
+		self.assertEqual(self.shared_tip(), git(first, "rev-parse", "HEAD"))
+
+	def test_switch_refreshes_a_deleted_project_branch_that_left_alpha(self):
+		first = self.clone("first")
+		slot = self.switch_slot()
+		write_project_task(slot, TASK_A, PROJECT, "approved", "2026-10-28")
+		commit_task(first, TASK_A, "first.txt")
+		git(first, "push", "--quiet", "private", f"HEAD:refs/heads/{PROJECT}")
+		self.public_release(first, alpha=False)
+		self.assertEqual(
+			self.switch(first, slot, PROJECT)["base_refresh"]["onto"], "origin/dev",
+		)
+		release = self.public_release(version="v1.0.2")
+		second = self.clone("second")
+		git(second, "remote", "add", "origin", str(self.root / "public.git"))
+		git(self.private, "update-ref", "-d", f"refs/heads/{PROJECT}")
+		git(second, "config", "remote.private.prune", "false")
+
+		refresh = self.switch(second, slot, PROJECT)["base_refresh"]
+		self.assertNotIn("error", refresh)
+		self.assertEqual(refresh["onto"], "origin/dev")
+		self.assertEqual(git(second, "rev-parse", "HEAD^"), release)
+		self.assertEqual(git(second, "log", "-1", "--format=%s"), "Add first.txt")
+		self.assertEqual(self.shared_tip(), git(second, "rev-parse", "HEAD"))
+
+	def test_switch_enters_a_deleted_project_branch_after_a_late_module_push_failure(self):
+		first = self.clone("first")
+		slot = self.switch_slot()
+		write_project_task(slot, TASK_A, PROJECT, "approved", "2026-10-28")
+		commit_task(first, TASK_A, "first.txt")
+		git(first, "push", "--quiet", "private", f"HEAD:refs/heads/{PROJECT}")
+		self.public_release(first, alpha=False)
+		self.switch(first, slot, PROJECT)
+		release = self.public_release(version="v1.0.2")
+		second = self.clone("second")
+		git(second, "remote", "add", "origin", str(self.root / "public.git"))
+		commit_task(second, TASK_A, "second.txt", "second-module.txt")
+		git(self.private, "update-ref", "-d", f"refs/heads/{PROJECT}")
+		git(second, "config", "remote.private.prune", "false")
+		push = workspace.push_branch
+
+		def rejected(repo, remote, revision, branch, **options):
+			if remote == "origin" and branch == PROJECT:
+				raise workspace.WorkspaceError("Pushing dep net was rejected")
+			return push(repo, remote, revision, branch, **options)
+
+		with mock.patch.object(workspace, "push_branch", side_effect=rejected):
+			with self.assertRaisesRegex(workspace.WorkspaceError, "Pushing dep net was rejected"):
+				self.switch(second, slot, PROJECT)
+		self.assertEqual(self.shared_tip(), git(second, "rev-parse", "HEAD"))
+		self.assertEqual(
+			git(self.dep, "rev-parse", f"refs/heads/_staging/{PROJECT}/xps-first"),
+			git(second, "rev-parse", "HEAD:dep"),
+		)
+		self.assertIsNone(self.switch(second, slot, PROJECT)["base_refresh"])
+		self.assertEqual(git(second, "rev-parse", "HEAD~2"), release)
+		self.assertEqual(self.shared_tip(), git(second, "rev-parse", "HEAD"))
+
+		tip = git(second, "rev-parse", "HEAD:dep")
+		git(self.dep, "branch", PROJECT, tip)
+		self.stage_module_release(tip)
+		release = self.public_release(version="v1.0.3", alpha=False)
+		git(first / "dep", "fetch", "--quiet", "origin")
+		git(self.private, "update-ref", "-d", f"refs/heads/{PROJECT}")
+		git(first, "switch", "--quiet", "--detach", "private/alpha")
+		git(first, "branch", "--quiet", "-D", PROJECT)
+		with mock.patch.object(workspace, "push_branch", side_effect=rejected):
+			with self.assertRaisesRegex(workspace.WorkspaceError, "Pushing dep net was rejected"):
+				self.switch(first, slot, PROJECT)
+		self.assertEqual(git(first, "rev-parse", "HEAD"), release)
+		self.assertEqual(self.shared_tip(), release)
+		self.assertIsNone(self.switch(first, slot, PROJECT)["base_refresh"])
+		self.assertEqual(git(first, "rev-parse", "HEAD"), release)
+		self.assertEqual(self.shared_tip(), release)
+
+	def test_switch_restores_the_branch_when_a_module_push_fails_after_the_parent(self):
+		first = self.clone("first")
+		slot = self.switch_slot()
+		write_project_task(slot, TASK_A, PROJECT, "approved", "2026-10-28")
+		commit_task(first, TASK_A, "first.txt", "first-module.txt")
+		git(first, "push", "--quiet", "private", f"HEAD:refs/heads/{PROJECT}")
+		self.public_release(first)
+		head = git(first, "rev-parse", "HEAD")
+		push = workspace.push_branch
+
+		def rejected(repo, remote, revision, branch, **options):
+			if remote == "origin" and branch == PROJECT:
+				raise workspace.WorkspaceError("Pushing dep net was rejected")
+			return push(repo, remote, revision, branch, **options)
+
+		with mock.patch.object(workspace, "push_branch", side_effect=rejected):
+			refresh = self.switch(first, slot, PROJECT)["base_refresh"]
+		self.assertIn("Pushing dep net was rejected", refresh["error"])
+		self.assertIsNone(refresh["onto"])
+		self.assertNotIn("previous_tip", refresh)
+		self.assertNotEqual(self.shared_tip(), head)
+		self.assertEqual(git(first, "rev-parse", "HEAD"), head)
+
+	def test_switch_refresh_keeps_module_commits_the_new_pin_lacks(self):
+		first = self.clone("first")
+		slot = self.switch_slot()
+		write_project_task(slot, TASK_A, PROJECT, "approved", "2026-10-28")
+		commit_task(first, TASK_A, "first.txt")
+		git(first, "push", "--quiet", "private", f"HEAD:refs/heads/{PROJECT}")
+		pin = git(first, "rev-parse", "HEAD:dep")
+		hand = self.hand_module_commit(pin)
+		git(first / "dep", "fetch", "--quiet", "origin")
+		self.public_release(first)
+
+		refresh = self.switch(first, slot, PROJECT)["base_refresh"]
+		self.assertEqual(refresh["onto"], "origin/dev")
+		self.assertEqual(git(self.dep, "rev-parse", f"refs/heads/{PROJECT}"), hand)
+		self.assertEqual(refresh["submodules"], [])
+		self.assertEqual(git(first, "rev-parse", "HEAD:dep"), pin)
+		refreshed = git(first, "rev-parse", "HEAD")
+		self.assertEqual(self.shared_tip(), refreshed)
+
+		# git cherry takes this one for the hand commit, as it ignores spaces.
+		spaced = self.hand_module_commit(pin, "ha nd\n", "spaced")
+		release_pin = self.stage_module_release(pin, spaced)
+		self.public_release(version="v1.0.2", alpha=False)
+		git(first / "dep", "fetch", "--quiet", "origin")
+		refresh = self.switch(first, slot, PROJECT)["base_refresh"]
+		self.assertIn("dep branch net has commits the rebased pin lacks", refresh["error"])
+		self.assertIn(f"dep: tip {hand}, pin {release_pin}", refresh["error"])
+		self.assertIsNone(refresh["onto"])
+		self.assertEqual(git(first, "rev-parse", "HEAD"), refreshed)
+		self.assertEqual(self.shared_tip(), refreshed)
+		self.assertEqual(git(self.dep, "rev-parse", f"refs/heads/{PROJECT}"), hand)
+
+		release_module = self.root / "public-work" / "dep"
+		git(release_module, "revert", "--no-edit", "HEAD")
+		release_pin = self.stage_module_release(
+			git(release_module, "rev-parse", "HEAD"), hand,
+		)
+		self.public_release(version="v1.0.3", alpha=False)
+		git(first / "dep", "fetch", "--quiet", "origin")
+		refresh = self.switch(first, slot, PROJECT)["base_refresh"]
+		self.assertNotIn("error", refresh)
+		self.assertEqual(refresh["submodules"], ["dep"])
+		self.assertEqual(git(first, "rev-parse", "HEAD:dep"), release_pin)
+		self.assertEqual(self.shared_tip(), git(first, "rev-parse", "HEAD"))
+		self.assertEqual(git(self.dep, "rev-parse", f"refs/heads/{PROJECT}"), release_pin)
+
+	def test_switch_refresh_fetches_a_new_module_pin_it_replays_onto(self):
+		first = self.clone("first")
+		slot = self.switch_slot()
+		write_project_task(slot, TASK_A, PROJECT, "approved", "2026-10-28")
+		start = git(first, "rev-parse", "HEAD:dep")
+		commit_task(first, TASK_A, "first.txt", "first-module.txt")
+		git(first, "push", "--quiet", "private", f"HEAD:refs/heads/{PROJECT}")
+		release_pin = self.stage_module_release(start)
+		release = self.public_release(first, alpha=False)
+		# The release moves dep to a commit this checkout has not fetched.
+		self.assertIsNone(workspace.resolved_ref(first / "dep", release_pin))
+
+		refresh = self.switch(first, slot, PROJECT)["base_refresh"]
+		self.assertNotIn("error", refresh)
+		self.assertEqual(refresh["onto"], "origin/dev")
+		self.assertEqual(git(first, "rev-parse", "HEAD^"), release)
+		self.assertEqual(self.shared_tip(), git(first, "rev-parse", "HEAD"))
+		pin = git(first, "rev-parse", "HEAD:dep")
+		self.assertEqual(git(first / "dep", "rev-parse", f"{pin}^"), release_pin)
 
 	def test_switch_moves_a_project_onto_alpha_when_its_task_needs_it(self):
 		first = self.clone("first")
@@ -9366,6 +10422,224 @@ class ProjectBranchTest(unittest.TestCase):
 			git(self.private, "show", f"refs/heads/{PROJECT}:third.txt"), "third",
 		)
 
+	def test_a_rewritten_push_creates_a_deleted_project_branch(self):
+		first = self.clone("first")
+		slot = project_slot(self.root, TASK_A, "xps-first")
+		begin_task(first, TASK_A)
+		commit_task(first, TASK_A, "first.txt")
+		git(first, "push", "--quiet", "private", f"HEAD:refs/heads/{PROJECT}")
+		base_tip, _ = self.advance_base()
+		git(self.private, "update-ref", "-d", f"refs/heads/{PROJECT}")
+		git(first, "config", "remote.private.prune", "false")
+
+		self.sync(first, slot, "xps-first", TASK_A, onto="private/alpha")
+		self.push(first, slot, "xps-first", TASK_A, rewritten=True)
+		self.assertEqual(git(first, "rev-parse", "HEAD^"), base_tip)
+		self.assertEqual(self.shared_tip(), git(first, "rev-parse", "HEAD"))
+
+	def move_shared_branch(self):
+		third = self.clone("third")
+		write_file(third, "third.txt", "third\n")
+		git(third, "add", "third.txt")
+		git(third, "commit", "-m", f"Third\n\nTask: {TASK_A}")
+		git(third, "push", "--quiet", "private", f"HEAD:refs/heads/{PROJECT}")
+
+	def test_a_discard_keeps_task_commits_made_after_the_rebase(self):
+		first, first_slot, second, second_slot = self.two_checkouts()
+		self.push(first, first_slot, "xps-first", TASK_A)
+		self.advance_base()
+		self.sync(second, second_slot, "xps-second", TASK_B, onto="private/alpha")
+		commit_task(second, TASK_B, "base.txt", "later-module.txt")
+		self.move_shared_branch()
+
+		result = self.sync(
+			second, second_slot, "xps-second", TASK_B, onto="private/alpha",
+		)
+		self.assertTrue(result["rewrite_discarded"])
+		self.assertEqual(git(second, "show", "HEAD:third.txt"), "third")
+		green = workspace.task_ref(second, TASK_B, "green")
+		for revision in ("HEAD", green):
+			self.assertEqual(git(second, "show", f"{revision}:base.txt"), "base.txt")
+		pin = git(second, "rev-parse", "HEAD:dep")
+		self.assertEqual(
+			git(second / "dep", "show", f"{pin}:later-module.txt"), "later-module.txt",
+		)
+		self.push(second, second_slot, "xps-second", TASK_B, rewritten=True)
+		self.assertEqual(self.shared_tip(), git(second, "rev-parse", "HEAD"))
+		self.assertEqual(git(self.dep, "rev-parse", f"refs/heads/{PROJECT}"), pin)
+
+	def test_a_discard_keeps_later_commits_through_build_fixes(self):
+		first, first_slot, second, second_slot = self.two_checkouts()
+		self.push(first, first_slot, "xps-first", TASK_A)
+		self.advance_base()
+		self.sync(second, second_slot, "xps-second", TASK_B, onto="private/alpha")
+		commit_task(second, TASK_B, "later.txt")
+		write_file(second, "fix.txt", "fix\n")
+		git(second, "add", "fix.txt")
+		git(second, "commit", "-m", "Fix build.")
+		fix = git(second, "rev-parse", "HEAD")
+		self.run_task(
+			workspace.command_source_begin, second, second_slot, "xps-second",
+			task=TASK_B,
+		)
+		self.sync(
+			second, second_slot, "xps-second", TASK_B,
+			onto="private/alpha", base_fix=fix,
+		)
+		target = git(second, "log", "-1", "--format=%H", "--", "second.txt")
+		write_file(second, "second.txt", "second.txt, fixed\n")
+		git(second, "add", "second.txt")
+		git(second, "commit", "--quiet", f"--fixup={target}")
+		git(
+			second, "-c", "sequence.editor=:", "rebase", "--quiet", "--interactive",
+			"--autosquash", "--empty=keep", f"{target}^",
+		)
+		self.run_task(
+			workspace.command_source_begin, second, second_slot, "xps-second",
+			task=TASK_B,
+		)
+		self.move_shared_branch()
+
+		result = self.sync(
+			second, second_slot, "xps-second", TASK_B, onto="private/alpha",
+		)
+		self.assertTrue(result["rewrite_discarded"])
+		green = workspace.task_ref(second, TASK_B, "green")
+		for revision in ("HEAD", green):
+			self.assertEqual(git(second, "show", f"{revision}:later.txt"), "later.txt")
+		self.assertEqual(git(second, "show", "HEAD:third.txt"), "third")
+		self.assertEqual(git(second, "ls-tree", "--name-only", "HEAD", "--", "fix.txt"), "")
+
+	def test_a_discard_that_cannot_replay_a_later_commit_changes_nothing(self):
+		first, first_slot, second, second_slot = self.two_checkouts()
+		self.push(first, first_slot, "xps-first", TASK_A)
+		self.advance_base()
+		self.sync(second, second_slot, "xps-second", TASK_B, onto="private/alpha")
+		commit_task(second, TASK_B, "third.txt")
+		self.move_shared_branch()
+		head = git(second, "rev-parse", "HEAD")
+		module_head = git(second / "dep", "rev-parse", "HEAD")
+		refs = [
+			(second, "base"), (second, "green"), (second, "run"), (second, "shared"),
+			(second, "rewrite-from"), (second, "rewrite-to"),
+			(second / "dep", "shared"), (second / "dep", "rewrite-from"),
+		]
+		before = [workspace.task_ref(repo, TASK_B, name) for repo, name in refs]
+
+		with self.assertRaisesRegex(workspace.WorkspaceError, "conflicts in: third.txt"):
+			self.sync(second, second_slot, "xps-second", TASK_B, onto="private/alpha")
+		self.assertEqual(git(second, "rev-parse", "HEAD"), head)
+		self.assertEqual(git(second, "branch", "--show-current"), PROJECT)
+		self.assertEqual(git(second / "dep", "rev-parse", "HEAD"), module_head)
+		self.assertEqual(workspace.source_changed_paths(second), [])
+		self.assertEqual(
+			[workspace.task_ref(repo, TASK_B, name) for repo, name in refs], before,
+		)
+
+	def test_a_discard_builds_later_module_work_on_the_live_module_branch(self):
+		first = self.clone("first")
+		second = self.clone("second")
+		first_slot = project_slot(self.root, TASK_A, "xps-first")
+		second_slot = project_slot(self.root, TASK_B, "xps-second")
+		begin_task(first, TASK_A)
+		begin_task(second, TASK_B)
+		commit_task(first, TASK_A, "first.txt")
+		commit_task(second, TASK_B, "second.txt")
+		self.push(first, first_slot, "xps-first", TASK_A)
+		self.public_release(second, alpha=False)
+		self.sync(second, second_slot, "xps-second", TASK_B, onto="origin/dev")
+		commit_task(second, TASK_B, "later.txt", "later-module.txt")
+		peer = self.root / "peer-dep"
+		git(self.root, "clone", "--quiet", str(self.dep), str(peer))
+		write_file(peer, "peer-module.txt", "peer\n")
+		git(peer, "add", "peer-module.txt")
+		git(peer, "commit", "-m", "Add peer-module.txt")
+		git(peer, "push", "--quiet", "origin", f"HEAD:refs/heads/{PROJECT}")
+		peer_tip = git(peer, "rev-parse", "HEAD")
+		self.move_shared_branch()
+
+		result = self.sync(second, second_slot, "xps-second", TASK_B, onto="origin/dev")
+		self.assertTrue(result["rewrite_discarded"])
+		green = workspace.task_ref(second, TASK_B, "green")
+		for revision in ("HEAD", green):
+			self.assertEqual(git(second, "show", f"{revision}:later.txt"), "later.txt")
+		self.assertEqual(git(second, "show", "HEAD:third.txt"), "third")
+		pin = git(second, "rev-parse", "HEAD:dep")
+		self.assertEqual(git(second / "dep", "rev-parse", f"{pin}^"), peer_tip)
+		retry = self.sync(second, second_slot, "xps-second", TASK_B, onto="origin/dev")
+		self.assertFalse(retry["rewrite_discarded"])
+		self.assertFalse(retry["build_required"])
+		self.push(second, second_slot, "xps-second", TASK_B, rewritten=True)
+		self.assertEqual(self.shared_tip(), git(second, "rev-parse", "HEAD"))
+		self.assertEqual(git(self.dep, "rev-parse", f"refs/heads/{PROJECT}"), pin)
+
+	def test_a_discard_stops_on_a_module_branch_its_later_work_cannot_build_on(self):
+		first = self.clone("first")
+		slot = project_slot(self.root, TASK_A, "xps-first")
+		begin_task(first, TASK_A)
+		commit_task(first, TASK_A, "first.txt")
+		peer = self.root / "peer-dep"
+		git(self.root, "clone", "--quiet", str(self.dep), str(peer))
+		self.advance_base()
+		self.sync(first, slot, "xps-first", TASK_A, onto="private/alpha")
+		commit_task(first, TASK_A, "later.txt", "later-module.txt")
+		write_file(peer, "peer-module.txt", "peer\n")
+		git(peer, "add", "peer-module.txt")
+		git(peer, "commit", "-m", "Add peer-module.txt")
+		git(peer, "push", "--quiet", "origin", f"HEAD:refs/heads/{PROJECT}")
+		peer_tip = git(peer, "rev-parse", "HEAD")
+		git(self.private, "update-ref", "-d", f"refs/heads/{PROJECT}")
+		head = git(first, "rev-parse", "HEAD")
+		refs = [
+			(first, "base"), (first, "green"), (first, "run"), (first, "shared"),
+			(first, "rewrite-from"), (first, "rewrite-to"),
+			(first / "dep", "shared"), (first / "dep", "rewrite-from"),
+		]
+		before = [workspace.task_ref(repo, TASK_A, name) for repo, name in refs]
+
+		with self.assertRaisesRegex(workspace.WorkspaceError, "dep branch net has commits"):
+			self.sync(first, slot, "xps-first", TASK_A, onto="private/alpha")
+		self.assertEqual(git(first, "rev-parse", "HEAD"), head)
+		self.assertEqual(workspace.source_changed_paths(first), [])
+		self.assertEqual(
+			[workspace.task_ref(repo, TASK_A, name) for repo, name in refs], before,
+		)
+		with self.assertRaises(workspace.WorkspaceError):
+			self.push(first, slot, "xps-first", TASK_A, rewritten=True)
+		self.assertEqual(git(self.dep, "rev-parse", f"refs/heads/{PROJECT}"), peer_tip)
+
+	def test_a_discard_replays_a_module_branch_its_later_work_builds_on(self):
+		first = self.clone("first")
+		slot = project_slot(self.root, TASK_A, "xps-first")
+		begin_task(first, TASK_A)
+		commit_task(first, TASK_A, "first.txt")
+		peer = self.root / "peer-dep"
+		git(self.root, "clone", "--quiet", str(self.dep), str(peer))
+		write_file(peer, "peer-module.txt", "peer\n")
+		git(peer, "add", "peer-module.txt")
+		git(peer, "commit", "-m", "Add peer-module.txt")
+		git(peer, "push", "--quiet", "origin", f"HEAD:refs/heads/{PROJECT}")
+		peer_tip = git(peer, "rev-parse", "HEAD")
+		self.public_release(first)
+		self.sync(first, slot, "xps-first", TASK_A, onto="private/alpha")
+		git(first / "dep", "fetch", "--quiet", "origin")
+		git(first / "dep", "checkout", "--quiet", "--detach", peer_tip)
+		commit_task(first, TASK_A, "later.txt", "later-module.txt")
+		_, base_pin = self.advance_base()
+		git(self.private, "update-ref", "-d", f"refs/heads/{PROJECT}")
+
+		result = self.sync(first, slot, "xps-first", TASK_A, onto="private/alpha")
+		self.assertTrue(result["rewrite_discarded"])
+		green = workspace.task_ref(first, TASK_A, "green")
+		for revision in ("HEAD", green):
+			self.assertEqual(git(first, "show", f"{revision}:later.txt"), "later.txt")
+		pin = git(first, "rev-parse", "HEAD:dep")
+		self.assertEqual(git(first / "dep", "rev-parse", f"{pin}~2"), base_pin)
+		self.assertEqual(git(first / "dep", "show", f"{pin}:peer-module.txt"), "peer")
+		self.assertEqual(
+			git(first / "dep", "show", f"{pin}:later-module.txt"), "later-module.txt",
+		)
+
 	def test_a_submodule_branch_ahead_of_its_parent_is_synced(self):
 		first, first_slot, second, second_slot = self.two_checkouts()
 		orphan = git(first, "rev-parse", "HEAD:dep")
@@ -9377,8 +10651,13 @@ class ProjectBranchTest(unittest.TestCase):
 		self.push(second, second_slot, "xps-second", TASK_B)
 		self.assertEqual(git(self.dep, "rev-parse", f"refs/heads/{PROJECT}"), pin)
 
-	def leave_absorbed_module_branch(self, genuine=False):
-		"""An earlier cycle's dep project branch the base took in under new hashes."""
+	def leave_absorbed_module_branch(self, genuine=False, resolved=False, spaced=False):
+		"""An earlier cycle's dep project branch the base took in under new hashes.
+
+		With resolved, the base's copy of the earlier fix wraps its line, as a
+		hand-resolved conflict leaves it, so its patch differs. With spaced,
+		that copy differs from the fix only by a space.
+		"""
 		work = self.root / "leftover"
 		git(self.root, "clone", "--quiet", str(self.dep), str(work))
 		write_file(work, "earlier.txt", "earlier\n")
@@ -9395,7 +10674,13 @@ class ProjectBranchTest(unittest.TestCase):
 		write_file(work, "master.txt", "master\n")
 		git(work, "add", "master.txt")
 		git(work, "commit", "-m", "Advance module master")
-		git(work, "cherry-pick", earlier)
+		if resolved or spaced:
+			copy = "ear lier\n" if spaced else "if (resolved) {\n\tearlier\n}\n"
+			write_file(work, "earlier.txt", copy)
+			git(work, "add", "earlier.txt")
+			git(work, "commit", "-C", earlier)
+		else:
+			git(work, "cherry-pick", earlier)
 		git(work, "push", "--quiet", "origin", "HEAD:refs/heads/master")
 		absorbed = git(work, "rev-parse", "HEAD")
 		base = self.clone("absorb")
@@ -9422,6 +10707,31 @@ class ProjectBranchTest(unittest.TestCase):
 			git(first, "rev-parse", "HEAD"),
 		)
 
+	def test_push_moves_a_verified_resolved_module_branch(self):
+		leftover, absorbed = self.leave_absorbed_module_branch(resolved=True)
+		first = self.clone("first")
+		slot = project_slot(self.root, TASK_A, "xps-first")
+		begin_task(first, TASK_A)
+		commit_task(first, TASK_A, "first.txt", "first-module.txt")
+		self.sync(first, slot, "xps-first", TASK_A)
+		pin = git(first, "rev-parse", "HEAD:dep")
+		self.assertEqual(git(first / "dep", "rev-parse", f"{pin}^"), absorbed)
+		with self.assertRaisesRegex(workspace.WorkspaceError, "moved since project-sync"):
+			self.push(first, slot, "xps-first", TASK_A)
+		self.assertEqual(git(self.dep, "rev-parse", f"refs/heads/{PROJECT}"), leftover)
+		write_file(slot / "tasks" / TASK_A, ".local/absorbed", f"{leftover} {pin} dep\n")
+		with mock.patch.object(
+			workspace, "push_branch", wraps=workspace.push_branch,
+		) as push_branch:
+			pushed = self.push(first, slot, "xps-first", TASK_A)
+		push_branch.assert_any_call(first / "dep", "origin", pin, PROJECT, lease=leftover)
+		self.assertEqual(pushed["submodules"], ["dep"])
+		self.assertEqual(git(self.dep, "rev-parse", f"refs/heads/{PROJECT}"), pin)
+		self.assertEqual(
+			git(self.private, "rev-parse", f"refs/heads/{PROJECT}"),
+			git(first, "rev-parse", "HEAD"),
+		)
+
 	def test_push_keeps_a_module_branch_with_work_the_pin_lacks(self):
 		leftover, _ = self.leave_absorbed_module_branch(genuine=True)
 		first = self.clone("first")
@@ -9433,6 +10743,134 @@ class ProjectBranchTest(unittest.TestCase):
 			self.push(first, slot, "xps-first", TASK_A)
 		self.assertEqual(git(self.dep, "rev-parse", f"refs/heads/{PROJECT}"), leftover)
 
+	def test_push_keeps_a_module_commit_that_differs_from_the_pin_only_in_spaces(self):
+		leftover, _ = self.leave_absorbed_module_branch(spaced=True)
+		first = self.clone("first")
+		slot = project_slot(self.root, TASK_A, "xps-first")
+		begin_task(first, TASK_A)
+		commit_task(first, TASK_A, "first.txt", "first-module.txt")
+		pin = git(first, "rev-parse", "HEAD:dep")
+		# git cherry takes the leftover for the pin's copy, as it ignores spaces.
+		self.assertEqual(git(first / "dep", "cherry", pin, leftover), f"- {leftover}")
+		result = self.sync(first, slot, "xps-first", TASK_A)
+		pin = git(first, "rev-parse", "HEAD:dep")
+		published = self.shared_tip()
+		refusal = None
+		try:
+			self.push(first, slot, "xps-first", TASK_A)
+		except workspace.WorkspaceError as error:
+			refusal = str(error)
+		self.assertEqual(git(self.dep, "rev-parse", f"refs/heads/{PROJECT}"), leftover)
+		self.assertEqual(self.shared_tip(), published)
+		self.assertTrue(result["synced"])
+		self.assertIsNotNone(refusal)
+		self.assertIn("dep branch net moved since project-sync", refusal)
+		self.assertIn(f"dep: tip {leftover}, pin {pin}", refusal)
+
+	def test_a_rewritten_push_keeps_a_module_commit_the_rebased_pin_lacks(self):
+		first = self.clone("first")
+		slot = project_slot(self.root, TASK_A, "xps-first")
+		begin_task(first, TASK_A)
+		commit_task(first, TASK_A, "first.txt", "first-module.txt")
+		self.sync(first, slot, "xps-first", TASK_A)
+		self.push(first, slot, "xps-first", TASK_A)
+		published = self.shared_tip()
+		hand = self.hand_module_commit(git(first, "rev-parse", "HEAD:dep"))
+		self.advance_base()
+		result = self.sync(first, slot, "xps-first", TASK_A, onto="private/alpha")
+		self.assertTrue(result["rebased_onto_base"])
+		self.assertEqual(workspace.task_ref(first / "dep", TASK_A, "shared"), hand)
+		pin = git(first, "rev-parse", "HEAD:dep")
+		lacks = "dep branch net has commits the rebased pin lacks"
+		with self.assertRaisesRegex(workspace.WorkspaceError, lacks) as refusal:
+			self.push(first, slot, "xps-first", TASK_A, rewritten=True)
+		self.assertIn(f"dep: tip {hand}, pin {pin}", str(refusal.exception))
+		self.assertEqual(self.shared_tip(), published)
+		self.assertEqual(git(self.dep, "rev-parse", f"refs/heads/{PROJECT}"), hand)
+
+		git(self.private, "update-ref", "-d", f"refs/heads/{PROJECT}")
+		with self.assertRaisesRegex(workspace.WorkspaceError, lacks) as refusal:
+			self.push(first, slot, "xps-first", TASK_A, rewritten=True)
+		self.assertIn(f"dep: tip {hand}, pin {pin}", str(refusal.exception))
+		self.assertEqual(git(self.private, "for-each-ref", f"refs/heads/{PROJECT}"), "")
+		self.assertEqual(git(self.dep, "rev-parse", f"refs/heads/{PROJECT}"), hand)
+
+		module = first / "dep"
+		write_file(module, "hand.txt", "hand, resolved\n")
+		git(module, "add", "hand.txt")
+		git(module, "commit", "--quiet", "-m", "Bring in hand.txt")
+		git(first, "add", "dep")
+		commit_task(first, TASK_A, "resolved.txt")
+		resolved = git(first, "rev-parse", "HEAD:dep")
+		self.assertIn(f"+ {hand}", git(module, "cherry", resolved, hand).splitlines())
+		write_file(slot / "tasks" / TASK_A, ".local/absorbed", f"{hand} {resolved} dep\n")
+		self.push(first, slot, "xps-first", TASK_A, rewritten=True)
+		self.assertEqual(self.shared_tip(), git(first, "rev-parse", "HEAD"))
+		self.assertEqual(git(self.dep, "rev-parse", f"refs/heads/{PROJECT}"), resolved)
+
+	def test_a_rewritten_push_checks_the_module_tip_a_base_only_pin_change_read(self):
+		first = self.clone("first")
+		slot = project_slot(self.root, TASK_A, "xps-first")
+		begin_task(first, TASK_A)
+		commit_task(first, TASK_A, "first.txt")
+		git(first, "push", "--quiet", "private", f"HEAD:refs/heads/{PROJECT}")
+		published = self.shared_tip()
+		older = git(self.dep, "rev-parse", "master")
+		git(self.dep, "branch", PROJECT, older)
+		# A sync while the task changes dep records the dep tip as shared;
+		# the task then drops that change.
+		commit_task(first, TASK_A, "second.txt", "second-module.txt")
+		self.sync(first, slot, "xps-first", TASK_A)
+		git(first, "reset", "--quiet", "--hard", "HEAD^")
+		git(first, "submodule", "update", "--quiet")
+		commit_task(first, TASK_A, "second.txt")
+		hand = self.hand_module_commit(older)
+		self.advance_base()
+		self.sync(first, slot, "xps-first", TASK_A, onto="private/alpha")
+		self.assertEqual(workspace.task_ref(first / "dep", TASK_A, "shared"), older)
+		self.assertEqual(workspace.task_ref(first / "dep", TASK_A, "rewrite-from"), hand)
+		pin = git(first, "rev-parse", "HEAD:dep")
+		lacks = "dep branch net has commits the rebased pin lacks"
+		with self.assertRaisesRegex(workspace.WorkspaceError, lacks) as refusal:
+			self.push(first, slot, "xps-first", TASK_A, rewritten=True)
+		self.assertIn(f"dep: tip {hand}, pin {pin}", str(refusal.exception))
+		self.assertEqual(self.shared_tip(), published)
+		self.assertEqual(git(self.dep, "rev-parse", f"refs/heads/{PROJECT}"), hand)
+
+	def test_push_refuses_a_record_for_an_earlier_module_tip(self):
+		leftover, absorbed = self.leave_absorbed_module_branch(genuine=True, resolved=True)
+		first = self.clone("first")
+		slot = project_slot(self.root, TASK_A, "xps-first")
+		begin_task(first, TASK_A)
+		commit_task(first, TASK_A, "first.txt")
+		self.sync(first, slot, "xps-first", TASK_A)
+		earlier = git(self.dep, "rev-parse", f"{leftover}^")
+		write_file(slot / "tasks" / TASK_A, ".local/absorbed", f"{earlier} {absorbed} dep\n")
+		with self.assertRaisesRegex(workspace.WorkspaceError, "moved since project-sync"):
+			self.push(first, slot, "xps-first", TASK_A)
+		self.assertEqual(git(self.dep, "rev-parse", f"refs/heads/{PROJECT}"), leftover)
+
+	def test_push_refuses_a_record_for_a_different_publication_pin(self):
+		leftover, absorbed = self.leave_absorbed_module_branch(resolved=True)
+		first = self.clone("first")
+		slot = project_slot(self.root, TASK_A, "xps-first")
+		begin_task(first, TASK_A)
+		commit_task(first, TASK_A, "first.txt")
+		self.sync(first, slot, "xps-first", TASK_A)
+		write_file(slot / "tasks" / TASK_A, ".local/absorbed", f"{leftover} {absorbed} dep\n")
+		commit_task(first, TASK_A, "second.txt", "second-module.txt")
+		newer = git(first, "rev-parse", "HEAD:dep")
+		git(first / "dep", "checkout", "--quiet", "--detach", absorbed)
+		git(first, "add", "dep")
+		commit_task(first, TASK_A, "third.txt")
+		self.assertEqual(git(first, "rev-parse", "HEAD:dep"), absorbed)
+		with self.assertRaisesRegex(
+			workspace.WorkspaceError, "moved since project-sync",
+		) as refusal:
+			self.push(first, slot, "xps-first", TASK_A)
+		self.assertIn(f"dep: tip {leftover}, pin {newer}", str(refusal.exception))
+		self.assertEqual(git(self.dep, "rev-parse", f"refs/heads/{PROJECT}"), leftover)
+
 	def test_sync_builds_module_work_on_the_pin_not_an_absorbed_branch(self):
 		_, absorbed = self.leave_absorbed_module_branch()
 		first = self.clone("first")
@@ -9442,6 +10880,23 @@ class ProjectBranchTest(unittest.TestCase):
 		begin_task(first, TASK_A)
 		commit_task(first, TASK_A, "first.txt", "first-module.txt")
 		pin = git(first, "rev-parse", "HEAD:dep")
+		result = self.sync(first, slot, "xps-first", TASK_A)
+		self.assertFalse(result["synced"])
+		self.assertEqual(git(first, "rev-parse", "HEAD:dep"), pin)
+		self.assertEqual(git(first / "dep", "rev-parse", f"{pin}^"), absorbed)
+		self.push(first, slot, "xps-first", TASK_A)
+		self.assertEqual(git(self.dep, "rev-parse", f"refs/heads/{PROJECT}"), pin)
+
+	def test_sync_uses_a_verified_resolved_module_pin(self):
+		leftover, absorbed = self.leave_absorbed_module_branch(resolved=True)
+		first = self.clone("first")
+		git(self.private, "update-ref", "-d", f"refs/heads/{PROJECT}")
+		git(first, "fetch", "--quiet", "--prune", "private")
+		slot = project_slot(self.root, TASK_A, "xps-first")
+		begin_task(first, TASK_A)
+		commit_task(first, TASK_A, "first.txt", "first-module.txt")
+		pin = git(first, "rev-parse", "HEAD:dep")
+		write_file(slot / "tasks" / TASK_A, ".local/absorbed", f"{leftover} {pin} dep\n")
 		result = self.sync(first, slot, "xps-first", TASK_A)
 		self.assertFalse(result["synced"])
 		self.assertEqual(git(first, "rev-parse", "HEAD:dep"), pin)
@@ -9642,6 +11097,75 @@ class ProjectBranchTest(unittest.TestCase):
 			self.sync(second, second_slot, "xps-second", TASK_B, onto="private/alpha")
 		self.assertEqual(git(second, "rev-parse", "HEAD"), rebased)
 		self.assertEqual(workspace.task_ref(second, TASK_B, "rewrite-from"), before)
+
+	def test_a_base_rebase_takes_a_recorded_conflict_resolution(self):
+		first = self.clone("first")
+		git(first, "config", "rerere.autoupdate", "false")
+		slot = project_slot(self.root, TASK_A, "xps-first")
+		begin_task(first, TASK_A)
+		commit_task(first, TASK_A, "first.txt")
+		head = git(first, "rev-parse", "HEAD")
+		_, base_pin = self.advance_base()
+		base = self.root / "base"
+		write_file(base, "first.txt", "base\n")
+		git(base, "add", "first.txt")
+		git(base, "commit", "--quiet", "-m", "Add a conflicting first.txt")
+		git(base, "push", "--quiet", "origin", "HEAD:refs/heads/alpha")
+		alpha = git(base, "rev-parse", "HEAD")
+		with self.assertRaisesRegex(
+			workspace.WorkspaceError, f"Replaying {head} in .* conflicts in: first.txt",
+		) as refused:
+			self.sync(first, slot, "xps-first", TASK_A, onto="private/alpha")
+
+		scratch = self.root / "resolve"
+		git(first, "worktree", "add", "--quiet", "--detach", str(scratch), head)
+		with self.assertRaises(subprocess.CalledProcessError):
+			git(
+				scratch, "-c", "rerere.enabled=true", "-c", "rerere.autoupdate=false",
+				"rebase", "private/alpha",
+			)
+		write_file(scratch, "first.txt", "base\nfirst.txt\n")
+		git(scratch, "-c", "rerere.enabled=true", "rerere")
+		git(scratch, "add", "first.txt")
+		git(
+			scratch, "-c", "rerere.enabled=true", "-c", "core.editor=true",
+			"rebase", "--continue",
+		)
+		git(first, "worktree", "remove", str(scratch))
+
+		with self.assertRaises(workspace.WorkspaceError) as default:
+			workspace.rewrite_project_history(first, [head], alpha, {}, {})
+		self.assertEqual(
+			str(default.exception), f"Replaying {head} in {first} conflicts in: first.txt",
+		)
+		self.assertEqual(git(first, "rev-parse", "HEAD"), head)
+
+		stderr = io.StringIO()
+		with contextlib.redirect_stderr(stderr):
+			result = self.sync(first, slot, "xps-first", TASK_A, onto="private/alpha")
+		self.assertTrue(result["rebased_onto_base"])
+		tip = git(first, "rev-parse", "HEAD")
+		self.assertIn(
+			f"Replaying {head} in {first} took recorded resolutions,"
+			f" {alpha} -> {tip}: first.txt\n",
+			stderr.getvalue(),
+		)
+		self.assertEqual(git(first, "rev-parse", "HEAD^"), alpha)
+		self.assertEqual(git(first, "show", "HEAD:first.txt"), "base\nfirst.txt")
+		self.assertEqual(git(first, "rev-parse", "HEAD:dep"), base_pin)
+		self.assertEqual(workspace.source_changed_paths(first), [])
+		self.assertEqual(
+			task_refs(first, TASK_A), {"base": alpha, "green": tip, "run": tip},
+		)
+		self.assertEqual(
+			workspace.task_ref(first, TASK_A, "shared"),
+			git(self.private, "rev-parse", f"refs/heads/{PROJECT}"),
+		)
+		self.assertEqual(workspace.task_ref(first, TASK_A, "rewrite-from"), head)
+		self.assertEqual(workspace.task_ref(first, TASK_A, "rewrite-to"), tip)
+		self.assertIn(
+			f"\n{first}: first pick {head}, onto {alpha}", str(refused.exception),
+		)
 
 	def test_a_base_rebase_survives_an_unmoved_module_branch_from_before(self):
 		leftover, _ = self.leave_absorbed_module_branch(genuine=True)
@@ -9945,6 +11469,28 @@ class ProjectBranchTest(unittest.TestCase):
 		)
 		self.assertEqual(git(self.dep, "rev-parse", f"refs/heads/{PROJECT}"), pin)
 
+	def test_a_rewritten_push_stages_a_pin_whose_staging_branch_was_deleted(self):
+		first = self.clone("first")
+		slot = project_slot(self.root, TASK_A, "xps-first")
+		begin_task(first, TASK_A)
+		commit_task(first, TASK_A, "first.txt", "first-module.txt")
+		self.push(first, slot, "xps-first", TASK_A)
+		commit_task(first, TASK_A, "later.txt", "later-module.txt")
+		staging = f"refs/heads/_staging/{PROJECT}/xps-first"
+		git(first / "dep", "push", "--quiet", "origin", f"HEAD:{staging}")
+		pin = git(first, "rev-parse", "HEAD:dep")
+		self.public_release(first, alpha=False)
+		self.sync(first, slot, "xps-first", TASK_A, onto="origin/dev")
+		self.assertEqual(git(first, "rev-parse", "HEAD:dep"), pin)
+		for ref in (f"refs/heads/{PROJECT}", staging):
+			git(self.dep, "update-ref", "-d", ref)
+		git(first / "dep", "config", "remote.origin.prune", "false")
+
+		self.push(first, slot, "xps-first", TASK_A, rewritten=True)
+		self.assertEqual(self.shared_tip(), git(first, "rev-parse", "HEAD"))
+		self.assertEqual(git(self.dep, "rev-parse", staging), pin)
+		self.assertEqual(git(self.dep, "rev-parse", f"refs/heads/{PROJECT}"), pin)
+
 	def test_source_prepare_refuses_local_commits_above_the_shared_tip(self):
 		first, first_slot, _, _ = self.two_checkouts()
 		peer = self.clone("peer")
@@ -9982,6 +11528,116 @@ class ProjectBranchTest(unittest.TestCase):
 			git(self.dep, "show", f"refs/heads/{PROJECT}:later-module.txt"), "later",
 		)
 		self.assertTrue(workspace.is_ancestor(self.dep, pin, f"refs/heads/{PROJECT}"))
+
+	def move_a_published_pin_back(self, publish_back):
+		"""Publish a dep edit, move the pin back, and rebase onto a base editing nearby.
+
+		The dep project branch keeps the published edit, whose replay gets
+		another patch. Returns the checkout and its slot.
+		"""
+		first = self.clone("first")
+		slot = project_slot(self.root, TASK_A, "xps-first")
+		begin_task(first, TASK_A)
+		module = first / "dep"
+		start = git(module, "rev-parse", "HEAD")
+		write_file(module, "module.txt", "first\nmodule\n")
+		git(module, "commit", "--quiet", "-am", "Edit module.txt")
+		git(first, "add", "dep")
+		commit_task(first, TASK_A, "first.txt")
+		self.push(first, slot, "xps-first", TASK_A)
+		git(module, "checkout", "--quiet", "--detach", start)
+		git(first, "add", "dep")
+		commit_task(first, TASK_A, "back.txt")
+		if publish_back:
+			self.push(first, slot, "xps-first", TASK_A)
+		self.advance_base("module.txt", "module\nbase\n")
+		self.sync(first, slot, "xps-first", TASK_A, onto="private/alpha")
+		tip = git(self.dep, "rev-parse", f"refs/heads/{PROJECT}")
+		replayed = git(first, "rev-parse", "HEAD~1:dep")
+		self.assertIn(f"+ {tip}", git(module, "cherry", replayed, tip).splitlines())
+		return first, slot
+
+	def test_a_rewritten_push_moves_a_module_branch_past_a_published_move_back(self):
+		first, slot = self.move_a_published_pin_back(True)
+		self.push(first, slot, "xps-first", TASK_A, rewritten=True)
+		self.assertEqual(self.shared_tip(), git(first, "rev-parse", "HEAD"))
+		self.assertEqual(
+			git(self.dep, "rev-parse", f"refs/heads/{PROJECT}"),
+			git(first, "rev-parse", "HEAD~1:dep"),
+		)
+
+	def test_a_rewritten_push_finishes_after_a_late_module_push_failure(self):
+		first, slot = self.move_a_published_pin_back(False)
+		tip = git(self.dep, "rev-parse", f"refs/heads/{PROJECT}")
+		push = workspace.push_branch
+
+		def rejected(repo, remote, revision, branch, **options):
+			if remote == "origin" and branch == PROJECT:
+				retry = options.get("retry", "project-sync")
+				raise workspace.WorkspaceError(f"Pushing dep net was rejected; rerun {retry}")
+			return push(repo, remote, revision, branch, **options)
+
+		with mock.patch.object(workspace, "push_branch", side_effect=rejected):
+			with self.assertRaisesRegex(
+					workspace.WorkspaceError, "Pushing dep net was rejected") as failure:
+				self.push(first, slot, "xps-first", TASK_A, rewritten=True)
+		head = git(first, "rev-parse", "HEAD")
+		self.assertEqual(self.shared_tip(), head)
+		self.assertEqual(git(self.dep, "rev-parse", f"refs/heads/{PROJECT}"), tip)
+		self.push(first, slot, "xps-first", TASK_A, rewritten=True)
+		self.assertEqual(self.shared_tip(), head)
+		self.assertEqual(
+			git(self.dep, "rev-parse", f"refs/heads/{PROJECT}"),
+			git(first, "rev-parse", "HEAD:dep"),
+		)
+		self.assertIn("rerun project-push", str(failure.exception))
+
+	def test_a_rewritten_push_retry_refuses_an_older_pin_until_the_work_is_pinned(self):
+		first = self.clone("first")
+		slot = project_slot(self.root, TASK_A, "xps-first")
+		begin_task(first, TASK_A)
+		commit_task(first, TASK_A, "first.txt", "first-module.txt")
+		self.push(first, slot, "xps-first", TASK_A)
+		hand = self.hand_module_commit(git(first, "rev-parse", "HEAD:dep"))
+		self.advance_base()
+		self.sync(first, slot, "xps-first", TASK_A, onto="private/alpha")
+		module = first / "dep"
+		back = git(first, "rev-parse", "HEAD:dep")
+		write_file(module, "hand.txt", "hand, resolved\n")
+		git(module, "add", "hand.txt")
+		git(module, "commit", "--quiet", "-m", "Bring in hand.txt")
+		resolved = git(module, "rev-parse", "HEAD")
+		git(first, "add", "dep")
+		commit_task(first, TASK_A, "resolved.txt")
+		git(module, "checkout", "--quiet", "--detach", back)
+		git(first, "add", "dep")
+		commit_task(first, TASK_A, "back.txt")
+		write_file(slot / "tasks" / TASK_A, ".local/absorbed", f"{hand} {resolved} dep\n")
+		push = workspace.push_branch
+
+		def rejected(repo, remote, revision, branch, **options):
+			if remote == "origin" and branch == PROJECT:
+				raise workspace.WorkspaceError("Pushing dep net was rejected")
+			return push(repo, remote, revision, branch, **options)
+
+		with mock.patch.object(workspace, "push_branch", side_effect=rejected):
+			with self.assertRaisesRegex(workspace.WorkspaceError, "Pushing dep net was rejected"):
+				self.push(first, slot, "xps-first", TASK_A, rewritten=True)
+		staging = f"refs/heads/_staging/{PROJECT}/xps-first"
+		self.assertEqual(self.shared_tip(), git(first, "rev-parse", "HEAD"))
+		self.assertEqual(git(self.dep, "rev-parse", f"refs/heads/{PROJECT}"), hand)
+		self.assertEqual(git(self.dep, "rev-parse", staging), resolved)
+		with self.assertRaisesRegex(workspace.WorkspaceError, "rebased pin lacks") as refusal:
+			self.push(first, slot, "xps-first", TASK_A, rewritten=True)
+		self.assertIn(f"dep: tip {hand}, pin {back}", str(refusal.exception))
+		self.assertEqual(self.shared_tip(), git(first, "rev-parse", "HEAD"))
+		self.assertEqual(git(self.dep, "rev-parse", f"refs/heads/{PROJECT}"), hand)
+		self.assertEqual(git(self.dep, "rev-parse", staging), resolved)
+		git(module, "checkout", "--quiet", "--detach", resolved)
+		git(first, "add", "dep")
+		commit_task(first, TASK_A, "again.txt")
+		self.push(first, slot, "xps-first", TASK_A, rewritten=True)
+		self.assertEqual(git(self.dep, "rev-parse", f"refs/heads/{PROJECT}"), resolved)
 
 	def test_a_split_carrier_inherits_the_sync_state(self):
 		first, first_slot, second, second_slot = self.two_checkouts()

@@ -61,6 +61,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "styles/style_chat_helpers.h"
 #include "styles/style_window.h"
 
+#include <QtGui/QPainter>
 #include <QtCore/QMimeData>
 
 namespace HistoryView {
@@ -933,7 +934,7 @@ void PinnedWidget::listOpenDocument(
 }
 
 void PinnedWidget::listPaintEmpty(
-	Painter &p,
+	QPainter &p,
 	const Ui::ChatPaintContext &context) {
 }
 
@@ -952,6 +953,10 @@ History *PinnedWidget::listTranslateHistory() {
 
 void PinnedWidget::listAddTranslatedItems(
 	not_null<TranslateTracker*> tracker) {
+}
+
+PreviewDestination PinnedWidget::listSendDestination() {
+	return { _thread };
 }
 
 Ui::ElasticScroll *PinnedWidget::listScrollArea() const {

@@ -24,6 +24,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/gl/gl_surface.h"
 #include "ui/rp_widget.h"
 
+class QPainter;
 class History;
 struct PollAnswer;
 
@@ -187,6 +188,10 @@ private:
 		HistoryItem *item = nullptr;
 		MsgId topicRootId = 0;
 		PeerId monoforumPeerId = 0;
+
+		[[nodiscard]] bool valid() const {
+			return item || !v::is_null(data);
+		}
 	};
 	using InstantViewItem = std::variant<PhotoData*, DocumentData*>;
 	using InstantViewItems = std::vector<InstantViewItem>;
@@ -210,11 +215,16 @@ private:
 	struct StartStreaming {
 		StartStreaming() : continueStreaming(false), startTime(0) {
 		}
-		StartStreaming(bool continueStreaming, crl::time startTime)
+		StartStreaming(
+			bool continueStreaming,
+			crl::time startTime,
+			bool seekToStartTime = false)
 		: continueStreaming(continueStreaming)
+		, seekToStartTime(seekToStartTime)
 		, startTime(startTime) {
 		}
 		const bool continueStreaming = false;
+		const bool seekToStartTime = false;
 		const crl::time startTime = 0;
 	};
 
@@ -382,6 +392,7 @@ private:
 	[[nodiscard]] Entity entityForCollage(int index) const;
 	[[nodiscard]] Entity entityByIndex(int index) const;
 	[[nodiscard]] Entity entityForItemId(const FullMsgId &itemId) const;
+	[[nodiscard]] std::optional<Entity> nextSharedMediaEntity(int delta) const;
 	bool moveToEntity(const Entity &entity, int preloadDelta = 0);
 
 	void setContext(std::variant<
@@ -402,7 +413,7 @@ private:
 	[[nodiscard]] std::optional<SharedMediaKey> sharedMediaKey() const;
 	[[nodiscard]] std::optional<SharedMediaType> computeOverviewType() const;
 	bool validSharedMedia() const;
-	void validateSharedMedia();
+	void validateSharedMedia(int extendDelta = 0);
 	void handleSharedMediaUpdate(SharedMediaWithLastSlice &&update);
 
 	struct UserPhotos;
@@ -558,26 +569,26 @@ private:
 
 	void paintRadialLoading(not_null<Renderer*> renderer);
 	void paintRadialLoadingContent(
-		Painter &p,
+		QPainter &p,
 		QRect inner,
 		bool radial,
 		float64 radialOpacity) const;
-	void paintThemePreviewContent(Painter &p, QRect outer, QRect clip);
+	void paintThemePreviewContent(QPainter &p, QRect outer, QRect clip);
 	void paintDocumentBubbleContent(
-		Painter &p,
+		QPainter &p,
 		QRect outer,
 		QRect icon,
 		QRect clip) const;
-	void paintSaveMsgContent(Painter &p, QRect outer, QRect clip);
+	void paintSaveMsgContent(QPainter &p, QRect outer, QRect clip);
 	void paintControls(not_null<Renderer*> renderer, float64 opacity);
 	void paintFooterContent(
-		Painter &p,
+		QPainter &p,
 		QRect outer,
 		QRect clip,
 		float64 opacity);
 	[[nodiscard]] QRect footerGeometry() const;
 	void paintCaptionContent(
-		Painter &p,
+		QPainter &p,
 		QRect outer,
 		QRect clip,
 		float64 opacity);
@@ -586,7 +597,7 @@ private:
 	void updateStoryCaptionLayer();
 	[[nodiscard]] QRect storyCaptionShadow() const;
 	void paintGroupThumbsContent(
-		Painter &p,
+		QPainter &p,
 		QRect outer,
 		QRect clip,
 		float64 opacity);
@@ -597,14 +608,14 @@ private:
 	[[nodiscard]] bool isSaveMsgShown() const;
 
 	void showChapterIndicator(const QString &name, int direction);
-	void paintChapterContent(Painter &p, QRect outer, QRect clip);
+	void paintChapterContent(QPainter &p, QRect outer, QRect clip);
 	[[nodiscard]] bool isChapterShown() const;
 	void updateChapter();
 
 	void startSpeedBoost();
 	void stopSpeedBoost();
 	void updateSpeedBoostRect();
-	void paintSpeedBoostContent(Painter &p, QRect outer, QRect clip);
+	void paintSpeedBoostContent(QPainter &p, QRect outer, QRect clip);
 	[[nodiscard]] bool isSpeedBoostShown() const;
 	void updateSpeedBoost();
 

@@ -305,7 +305,7 @@ void FilterRowButton::setColorIndexProgress(float64 progress) {
 }
 
 void FilterRowButton::paintEvent(QPaintEvent *e) {
-	auto p = Painter(this);
+	auto p = QPainter(this);
 
 	const auto over = isOver() || isDown();
 	if (_state == State::Normal) {
@@ -348,7 +348,8 @@ void FilterRowButton::paintEvent(QPaintEvent *e) {
 
 	p.setFont(st::contactsStatusFont);
 	p.setPen(st::contactsStatusFg);
-	p.drawTextLeft(
+	Ui::DrawTextLeft(
+		p,
 		left,
 		st::contactsPadding.top() + st::contactsStatusTop,
 		width(),

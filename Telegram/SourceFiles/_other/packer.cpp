@@ -11,6 +11,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include <QtCore/QDateTime>
 
+#include <limits>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -894,7 +895,10 @@ int main(int argc, char *argv[])
 
 	stream = LZMA_STREAM_INIT;
 
-	ret = lzma_stream_decoder(&stream, UINT64_MAX, LZMA_CONCATENATED);
+	ret = lzma_stream_decoder(
+		&stream,
+		std::numeric_limits<uint64_t>::max(),
+		LZMA_CONCATENATED);
 	if (ret != LZMA_OK) {
 		const char *msg;
 		switch (ret) {

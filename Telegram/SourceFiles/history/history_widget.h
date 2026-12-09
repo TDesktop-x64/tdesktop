@@ -25,6 +25,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "window/section_widget.h"
 #include "window/window_session_controller.h"
 
+class QPainter;
+
 enum class SendMediaType;
 class MessageLinksParser;
 struct InlineBotQuery;
@@ -142,6 +144,7 @@ class WebpageProcessor;
 class CharactersLimitLabel;
 class PhotoEditSpoilerManager;
 class ComposeAiButton;
+class ComposeAiRewrite;
 class ComposeTooltipManager;
 class RichDraftPreview;
 class StashManager;
@@ -272,7 +275,7 @@ public:
 	void sendBotCommand(const Bot::SendCommandRequest &request);
 	void hideSingleUseKeyboard(FullMsgId replyToId);
 	bool insertBotCommand(const QString &cmd);
-	void insertTextAtCursor(const QString &text);
+	bool insertTextAtCursor(const QString &text);
 
 	bool eventFilter(QObject *obj, QEvent *e) override;
 
@@ -487,7 +490,8 @@ private:
 		TextWithEntities text,
 		Api::SendOptions options,
 		Fn<void()> done);
-	void send(Api::SendOptions options);
+	void send(Api::SendOptions options, bool withAiStyle = true);
+	[[nodiscard]] bool interceptSendWithAiStyle(Api::SendOptions options);
 	void sendWithModifiers(Qt::KeyboardModifiers modifiers);
 	void sendScheduled(Api::SendOptions initialOptions);
 	[[nodiscard]] SendMenu::Details sendButtonMenuDetails() const;
@@ -603,6 +607,9 @@ private:
 	void updateDiscardRichDraftVisibility();
 	void updateDiscardRichDraftGeometry();
 	[[nodiscard]] bool canSendAiComposeDirect() const;
+	[[nodiscard]] bool canRewriteWithAiStyle() const;
+	[[nodiscard]] auto createAiRewrite()
+	-> std::unique_ptr<HistoryView::Controls::ComposeAiRewrite>;
 
 	[[nodiscard]] MsgId resolveReplyToTopicRootId();
 	[[nodiscard]] Data::ForumTopic *resolveReplyToTopic();
@@ -676,9 +683,9 @@ private:
 
 	void sendInlineResult(InlineBots::ResultSelected result);
 
-	void drawField(Painter &p, const QRect &rect);
+	void drawField(QPainter &p, const QRect &rect);
 	void paintEditHeader(
-		Painter &p,
+		QPainter &p,
 		const QRect &rect,
 		int left,
 		int top) const;
@@ -742,6 +749,11 @@ private:
 	void clearFieldText(
 		TextUpdateEvents events = 0,
 		FieldHistoryAction fieldHistoryAction = FieldHistoryAction::Clear);
+	void restoreFieldText(
+		const TextWithTags &text,
+		int anchor,
+		int position,
+		const QString &insertTextOnCancel);
 	[[nodiscard]] int fieldHeight() const;
 	[[nodiscard]] bool fieldOrDisabledShown() const;
 	[[nodiscard]] bool fieldHasSendText() const;
@@ -998,6 +1010,7 @@ private:
 	bool _cmdStartShown = false;
 	object_ptr<Ui::InputField> _field;
 	std::unique_ptr<HistoryView::Controls::RichDraftPreview> _richDraftPreview;
+	const std::unique_ptr<HistoryView::Controls::ComposeAiRewrite> _aiRewrite;
 	base::unique_qptr<Ui::RpWidget> _fieldDisabled;
 	std::unique_ptr<Ui::RpWidget> _sendRestriction;
 	using CharactersLimitLabel = HistoryView::Controls::CharactersLimitLabel;

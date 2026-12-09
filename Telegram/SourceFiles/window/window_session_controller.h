@@ -373,7 +373,7 @@ private:
 
 	void showMessageByLinkResolved(
 		not_null<HistoryItem*> item,
-		const PeerByLinkInfo &info);
+		const SectionShow &params);
 	void showPeerByLinkResolved(
 		not_null<PeerData*> peer,
 		const PeerByLinkInfo &info);
@@ -525,6 +525,9 @@ public:
 	void disableGifPauseReason(GifPauseReason reason);
 	rpl::producer<> gifPauseLevelChanged() const {
 		return _gifPauseLevelChanged.events();
+	}
+	void notifyGifPauseLevelChanged() {
+		_gifPauseLevelChanged.fire({});
 	}
 	bool isGifPausedAtLeastFor(GifPauseReason reason) const;
 	void floatPlayerAreaUpdated();

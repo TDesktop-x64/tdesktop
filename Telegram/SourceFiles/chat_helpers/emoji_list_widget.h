@@ -16,6 +16,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include <map>
 
+class QPainter;
 class StickerPremiumMark;
 
 namespace style {
@@ -65,6 +66,8 @@ class MediaPreviewWidget;
 } // namespace Window
 
 namespace ChatHelpers {
+
+struct EmojiKeyboardRow;
 
 inline constexpr auto kEmojiSectionCount = 8;
 
@@ -148,6 +151,11 @@ public:
 
 	void refreshEmoji();
 
+	bool focusSearch();
+	[[nodiscard]] QRect moveKeyboardSelection(int key);
+	void activateKeyboardSelection();
+	void clearKeyboardSelection();
+
 	[[nodiscard]] rpl::producer<EmojiChosen> chosen() const;
 	[[nodiscard]] rpl::producer<FileChosen> customChosen() const;
 	[[nodiscard]] rpl::producer<> jumpedToPremium() const;
@@ -164,7 +172,7 @@ public:
 
 	void prepareExpanding();
 	void paintExpanding(
-		Painter &p,
+		QPainter &p,
 		QRect clip,
 		int finalBottom,
 		float64 geometryProgress,
@@ -370,8 +378,11 @@ private:
 	[[nodiscard]] QRect searchShortcutRect(int index) const;
 	void refreshSearchShortcutsScroll(int newWidth);
 	void scrollSearchShortcutsTo(int value);
-	void paintSearchShortcuts(Painter &p, QRect clip);
-	void paintSearchShortcutIcon(Painter &p, const CustomSet &set, QRect rect);
+	void paintSearchShortcuts(QPainter &p, QRect clip);
+	void paintSearchShortcutIcon(
+		QPainter &p,
+		const CustomSet &set,
+		QRect rect);
 	void toggleSearchShortcut(int index);
 	void backToSearchResults();
 	[[nodiscard]] CustomSet &searchSetBySection(int section);
@@ -379,6 +390,8 @@ private:
 	void ensureLoaded(int section);
 	void updateSelected();
 	void setSelected(OverState newSelected);
+	void activateEmoji(OverEmoji over);
+	[[nodiscard]] std::vector<EmojiKeyboardRow> keyboardRows() const;
 	void setPressed(OverState newPressed);
 
 	void fillRecentMenu(
@@ -408,7 +421,7 @@ private:
 		Api::SendOptions options = Api::SendOptions());
 	void selectEmoji(EmojiChosen data);
 	void selectCustom(FileChosen data);
-	void paint(Painter &p, ExpandingContext context, QRect clip);
+	void paint(QPainter &p, ExpandingContext context, QRect clip);
 	void drawCollapsedBadge(QPainter &p, QPoint position, int count);
 	void drawRecent(
 		QPainter &p,
@@ -459,7 +472,7 @@ private:
 		const SectionInfo &info,
 		bool selected,
 		QRect clip) const;
-	void paintEmptySearchResults(Painter &p);
+	void paintEmptySearchResults(QPainter &p);
 
 	void displaySet(not_null<DocumentData*> document);
 	void displaySet(uint64 setId);
@@ -544,6 +557,7 @@ private:
 	bool _rightClick = false;
 	Ui::RoundRect _overBg;
 	Ui::RoundRect _markedBg;
+	Ui::RoundRect _keyboardBg;
 	base::flat_set<DocumentId> _markedCustomIds;
 	Fn<void(QPainter&, QRect, DocumentId)> _markedCustomPainter;
 	QImage _searchExpandCache;
@@ -600,6 +614,7 @@ private:
 	RightButton _restore;
 	Ui::RoundRect _collapsedBg;
 
+	bool _keyboardSelection = false;
 	OverState _selected;
 	OverState _pressed;
 	OverState _pickerSelected;

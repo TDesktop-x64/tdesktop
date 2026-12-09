@@ -138,15 +138,15 @@ BackgroundSelector::BackgroundSelector(
 }
 
 void BackgroundSelector::paintEvent(QPaintEvent *e) {
-	Painter p(this);
+	auto p = QPainter(this);
 
 	const auto left = _thumbnailSize + st::themesSmallSkip;
 
 	p.setPen(st::boxTextFg);
 	p.setFont(st::boxTextFont);
-	p.drawTextLeft(left, 0, width(), _imageText);
+	Ui::DrawTextLeft(p, left, 0, width(), _imageText);
 
-	p.drawPixmapLeft(0, 0, width(), _thumbnail);
+	Ui::DrawPixmapLeft(p, 0, 0, width(), _thumbnail);
 }
 
 int BackgroundSelector::resizeGetHeight(int newWidth) {
@@ -163,7 +163,7 @@ void BackgroundSelector::updateThumbnail() {
 		QImage::Format_ARGB32_Premultiplied);
 	back.setDevicePixelRatio(style::DevicePixelRatio());
 	{
-		Painter p(&back);
+		auto p = QPainter(&back);
 		auto hq = PainterHighQualityEnabler(p);
 
 		const auto &pix = _background;

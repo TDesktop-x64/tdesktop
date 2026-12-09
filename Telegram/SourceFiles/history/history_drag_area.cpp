@@ -632,7 +632,7 @@ void DragArea::setIcon(const style::icon *icon) {
 }
 
 void DragArea::paintEvent(QPaintEvent *e) {
-	Painter p(this);
+	auto p = QPainter(this);
 
 	const auto opacity = _a_opacity.value(_hiding ? 0. : 1.);
 	if (!_a_opacity.animating() && _hiding) {
@@ -642,7 +642,8 @@ void DragArea::paintEvent(QPaintEvent *e) {
 	const auto inner = rect() - st::dragPadding;
 
 	if (!_cache.isNull()) {
-		p.drawPixmapLeft(
+		Ui::DrawPixmapLeft(
+			p,
 			inner.x() - st::boxRoundShadow.extend.left(),
 			inner.y() - st::boxRoundShadow.extend.top(),
 			width(),

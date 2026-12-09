@@ -1109,32 +1109,129 @@ project skips these steps):
    commits the base pins. A replay conflict leaves the checkout as it was;
    resolve it by reading both sides' intent, as the `/rebase` skill does,
    then run `project-sync` again.
+
+   Only the `--onto` base replay takes a resolution recorded in the rerere
+   cache of the repository it conflicts in. Its refusal names that
+   repository and the commit, and a second line,
+   `<repo>: first pick <first>, onto <onto>`, names the replay's first pick
+   and its target. Record the resolution there by replaying the same commits:
+   `git -C <repo> worktree add --detach LOCAL_DIR/resolve <commit>`, then in
+   it `git -c rerere.enabled=true -c rerere.autoupdate=false rebase <upstream>`,
+   where `<upstream>` is `<onto>` in tdesktop, which skips the commits the
+   base already has as the sync does, and
+   `--reapply-cherry-picks --onto <onto> <first>^` in a submodule. Where
+   tdesktop's replay also conflicts in a submodule pin, stage the base's
+   pin (`git checkout <onto> -- <path>`); the sync maps pins itself. Read
+   both sides of every conflict, and check a pre-filled one as the
+   `/rebase` skill's "Two traps" says: the sync takes any resolution
+   recorded for the same conflict. After editing a conflicted file run
+   `git -c rerere.enabled=true rerere`, which records the resolution even
+   when the commit ends up empty, then stage it. Continue with
+   `git -c rerere.enabled=true -c core.editor=true rebase --continue`
+   through each stop, run `git -C <repo> worktree remove LOCAL_DIR/resolve`
+   and run the same `project-sync`.
+
+   The sync takes such a resolution unread, and for each pick it resolved
+   that way it prints a line on stderr:
+   `Replaying <commit> in <repo> took recorded resolutions, <before> -> <after>: <paths>`.
+   Save the complete output of every `--onto` sync in a file of its own,
+   such as
+   `workspace.py project-sync --task <TASK_ID> --onto <remote>/<branch> > LOCAL_DIR/onto-sync-1.log 2>&1`,
+   and read these lines there; on resume, read the file of each replay not
+   yet pushed. Before building or publishing, read every such line of that
+   sync, even when a later sync prints none, as the `/rebase` skill reads a
+   pre-filled conflict: for each path, the commit's intent and its result,
+   `git -C <repo> diff <before> <after> -- <path>`, or, when that shows
+   nothing, the path in `<after>` or its absence there. A replay not yet
+   pushed whose file is missing or incomplete stays unverified, even when a
+   rerun prints nothing. If a result is wrong or unverified, leave the
+   checkout as it is, report the repository, commit and path, and stop
+   before steps 2 and 3.
+
+   A sync can build the task's submodule commits on a leftover `<slug>`
+   branch whose commits the base took in with a hand-resolved diff. For
+   such a known leftover in a submodule this task changes, review and record
+   it before the sync as step 3 describes, with the submodule's
+   `origin/<slug>` tip after `git -C <submodule> fetch origin` as `<tip>`,
+   and the newest pin this task's commits set for that submodule as `<pin>`.
 2. When it reports `build_required`, build Debug with `BUILD`. Nothing is
    rebuilt otherwise. A failure in the project's own code is fixed by amending
    the commit that introduced it: this task's commits after an ordinary sync,
-   any project commit after a base rebase. Use `git commit --fixup` and a
-   non-interactive autosquash rebase, then `source-begin` to refresh the
-   task refs. A failure in the base's own code, which does not build by
+   any project commit after a base rebase. Use `git commit --fixup <commit>`
+   and an in-place autosquash that keeps empty commits,
+   `git -c sequence.editor=: rebase -i --autosquash --empty=keep <commit>^`,
+   then `source-begin` to refresh the task refs; it follows the rewritten
+   commits one for one, so do not reorder, drop or add commits in that
+   rebase. A failure in the base's own code, which does not build by
    itself, is fixed in one new commit with a plain `Fix build.`-style subject
    that touches only files no project commit changes; run `source-begin` so
    the task refs include it, then
    `project-sync --onto <base> --base-fix <commit>`, which moves it first on
-   the branch, directly on the base, and reports it as `base_fix`. When a sync
-   reports `rewrite_discarded`, another checkout published first and the base
-   rebase was undone: redo it with `--onto`, and redo its build fixes.
+   the branch, directly on the base, and reports it as `base_fix`.
+
+   When a sync reports `rewrite_discarded`, another checkout published first
+   and the base rebase was undone: redo it with `--onto` if that sync had
+   none, and redo its build fixes, including fixups squashed into commits
+   from before the rebase. The task's commits made after the rebase stay:
+   the sync replays them last, on top of the redone history and its base
+   rebase. If one of them conflicts there, the sync changes nothing. Then
+   note the commits that `HEAD` and `refs/ai-tasks/<TASK_ID>/rewrite-to`
+   point at; the later commits are the range between them, which the reflog
+   also keeps. Reset the branch to `rewrite-to`, update the submodules, and
+   run `source-begin` and the same `project-sync`, which now has nothing
+   later to replay. Cherry-pick the noted range onto the result, resolving
+   the conflict and moving any submodule commits it pins onto the new pins,
+   then run `source-begin` again. A sync needs a clean checkout with the
+   submodules at their pins.
 3. Run `workspace.py project-push --task <TASK_ID>`, with `--rewritten` after
    a base rebase, and `--base-fix <base_fix> --base <remote>/<branch>` when a
    base fix exists: that fix is fast-forwarded onto the base branch first.
    Submodule branches are pushed before tdesktop. A submodule project
    branch left from an earlier cycle, whose every commit the pin already
-   carries under another hash, is rebased onto the pin, which drops them:
-   the push moves it to the pin under a lease, and a sync builds on the pin
-   instead of it. After a base rebase the
+   carries as the same patch under another hash, is rebased onto the pin,
+   which drops them: the push moves it to the pin under a lease, and a sync
+   builds on the pin instead of it. After a base rebase the
    new submodule commits go first to this checkout's own staging branch
    `_staging/<slug>/<checkout-tag>`, so every pin is fetchable, then tdesktop
    moves under its lease, then the submodule project branches; if one of
-   those fails, rerun `project-push` until it completes. A rejected push
+   those fails, rerun the same `project-push` once. A rejected push
    means another checkout published first: go back to step 1.
+
+   A leftover whose commit the base took in with a hand-resolved diff has
+   another patch, so the push refuses with
+   `<submodule> branch <slug> moved since project-sync` and a second line
+   `<submodule>: tip <tip>, pin <pin>`, and another sync does not change
+   that. Use the printed tip and pin: the pin is the one the push
+   publishes, which can differ from the pin `HEAD` names. List the
+   leftover's own commits with
+   `git -C <submodule> log --oneline <pin>..<tip>`, compare them with
+   `git -C <submodule> range-diff <tip>...<pin>`, and read the paired diffs:
+   the pin must carry every listed commit, including the changes the
+   resolution adjusted. A pairing alone proves nothing; inspect a commit
+   directly when anything stays unclear. If any commit is not verified,
+   write no record and follow the ordinary sync or reconciliation path.
+   Otherwise write the decision in `work/decisions.md` by submodule and
+   commit subjects, without hashes, add the line `<tip> <pin> <submodule>`
+   with the full hashes and the submodule's path, separated by single
+   spaces, to `LOCAL_DIR/absorbed`, one line per verified submodule, and
+   rerun the same `project-push`: it moves the branch to that pin under a
+   lease. Both commands honour only that exact tip, pin and path, so when
+   the tip or the pin changes, review the new pair afresh.
+
+   With `--rewritten` the push first checks each submodule `<slug>` tip the
+   sync read. If that tip has commits that neither the new pin nor the
+   branch before the rebase carries, nothing moves and the push refuses with
+   `<submodule> branch <slug> has commits the rebased pin lacks` and the
+   same tip and pin line. The rerun after a late failure can refuse this
+   way too: it moves nothing, and tdesktop stays published. When the pin
+   lacks that work, bring it in: cherry-pick those commits onto the task's
+   submodule commits, commit the new pin with this task's trailer and run
+   `source-begin`. Build Debug with `BUILD` as step 2 does and rerun the
+   checks the new pin affects. Then rerun the push without syncing again.
+   It moves the branch when every
+   picked commit kept its patch. When it refuses again, or the pin already
+   carried the work under another patch, review and record the printed
+   pair as above, then rerun the same `project-push`.
 4. Only then run `finish`.
 
 A task that is set aside with `Block` publishes nothing to the

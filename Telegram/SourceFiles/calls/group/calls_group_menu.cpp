@@ -53,7 +53,7 @@ protected:
 
 private:
 	void prepare();
-	void paint(Painter &p);
+	void paint(QPainter &p);
 
 	const style::Menu &_st;
 	const not_null<PeerData*> _peer;
@@ -87,7 +87,7 @@ protected:
 private:
 	void prepare(rpl::producer<QString> text);
 	void refreshElapsedText();
-	void paint(Painter &p);
+	void paint(QPainter &p);
 
 	const style::Menu &_st;
 	TimeId _startAt = 0;
@@ -126,7 +126,7 @@ JoinAsAction::JoinAsAction(
 
 	paintRequest(
 	) | rpl::on_next([=] {
-		Painter p(this);
+		auto p = QPainter(this);
 		paint(p);
 	}, lifetime());
 
@@ -134,7 +134,7 @@ JoinAsAction::JoinAsAction(
 	prepare();
 }
 
-void JoinAsAction::paint(Painter &p) {
+void JoinAsAction::paint(QPainter &p) {
 	const auto selected = isSelected();
 	const auto height = contentHeight();
 	if (selected && _st.itemBgOver->c.alpha() < 255) {
@@ -251,7 +251,7 @@ RecordingAction::RecordingAction(
 
 	paintRequest(
 	) | rpl::on_next([=] {
-		Painter p(this);
+		auto p = QPainter(this);
 		paint(p);
 	}, lifetime());
 
@@ -259,7 +259,7 @@ RecordingAction::RecordingAction(
 	prepare(std::move(text));
 }
 
-void RecordingAction::paint(Painter &p) {
+void RecordingAction::paint(QPainter &p) {
 	const auto selected = isSelected();
 	const auto height = contentHeight();
 	if (selected && _st.itemBgOver->c.alpha() < 255) {
@@ -281,7 +281,8 @@ void RecordingAction::paint(Painter &p) {
 	if (_startAt) {
 		p.setFont(st::groupCallRecordingTimerFont);
 		p.setPen(selected ? _st.itemFgShortcutOver : _st.itemFgShortcut);
-		p.drawTextLeft(
+		Ui::DrawTextLeft(
+			p,
 			_st.itemPadding.left(),
 			smallTop + _st.itemStyle.font->height,
 			width(),

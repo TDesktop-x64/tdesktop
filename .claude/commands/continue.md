@@ -20,8 +20,8 @@ tasks routed from results produced by this invocation, including their
 transitive discovered follow-ups.
 Preserve the shared skill's source-project inheritance rule; detaching a
 follow-up requires its affirmative independence test. Continue until that
-frozen-and-derived batch reaches the scheduler's normal stop condition or a
-global hard stop.
+frozen-and-derived batch reaches the scheduler's normal stop condition, a
+recoverable hard stop, or a global hard stop.
 
 Apply the shared `split-required` result and routing phase. A performer publishes
 that state; this parent launches one fresh foreground split Agent that reads the
@@ -41,12 +41,13 @@ ask the owner with `AskUserQuestion` what to do with them.
 
 Apply the shared source-lineage gate in this parent scheduler. Before batch
 freeze, a task missing an approved prerequisite stays out of the batch, with
-the exact branch report in the run's report. A task of a project whose gate
-fails after its switch waits for a later invocation. For a legacy task without
-a project, after freeze but before Phase 1, the parent may make the shared safe
-switch to an existing compatible non-project local branch and then resume the
-returned performer. After Phase 1, let the performer
-publish a task-local Block and continue non-dependent batch work. Never create,
+the exact branch report in the run's report; an already-active task follows
+the shared gate's exceptions for active tasks instead. A task of a project
+whose gate fails after its switch waits for a later invocation. For a legacy
+task without a project, after freeze but before Phase 1, the parent may make
+the shared safe switch to an existing compatible non-project local branch and
+then resume the returned performer. After Phase 1, let the performer publish
+a task-local Block and continue non-dependent batch work. Never create,
 route, or execute branch-integration work as a queue task.
 
 Apply the shared skill's pending-task consolidation phase too. Recover an
@@ -56,7 +57,7 @@ active task per the shared skill's concurrent lane. Give it the effective
 frozen batch, keep its queue scan and merge reasoning outside this scheduler
 context, and require it to read the complete shared consolidation reference.
 Never run consolidation inside the performer or discovery-routing Agent, and
-keep at most one consolidation in flight.
+keep at most one routing or consolidation Agent in flight.
 
 Every inbox worker, performer, split-routing Agent, discovered-task routing
 Agent, and pending-task consolidation Agent must be told in its initial prompt

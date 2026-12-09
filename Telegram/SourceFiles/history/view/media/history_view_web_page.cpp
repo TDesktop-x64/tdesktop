@@ -981,7 +981,7 @@ void WebPage::unloadHeavyPart() {
 	}
 }
 
-void WebPage::draw(Painter &p, const PaintContext &context) const {
+void WebPage::draw(QPainter &p, const PaintContext &context) const {
 	if (width() < rect::m::sum::h(st::msgPadding) + 1) {
 		return;
 	}
@@ -1140,7 +1140,12 @@ void WebPage::draw(Painter &p, const PaintContext &context) const {
 		} else if (const auto blurred = _photoMedia->thumbnailInline()) {
 			pix = blurred->pixSingle(size, args.blurred());
 		}
-		p.drawPixmapLeft(inner.left() + paintw - pw, tshift, width(), pix);
+		Ui::DrawPixmapLeft(
+			p,
+			inner.left() + paintw - pw,
+			tshift,
+			width(),
+			pix);
 		if (context.selected()) {
 			const auto st = context.st;
 			Ui::FillRoundRect(
@@ -1187,28 +1192,29 @@ void WebPage::draw(Painter &p, const PaintContext &context) const {
 	}
 	if (_siteNameLines) {
 		p.setPen(cache->icon);
-		p.setTextPalette(useColorCollectible
+		const auto &titlePalette = useColorCollectible
 			? st->collectibleTextPalette(selected, colorCollectible)
 			: useColorIndex
 			? st->coloredTextPalette(selected, colorIndex)
-			: stm->semiboldPalette);
+			: stm->semiboldPalette;
 
 		const auto endskip = _siteName.hasSkipBlock()
 			? _parent->skipBlockWidth()
 			: 0;
-		_siteName.drawLeftElided(
+		_siteName.draw(
 			p,
-			inner.left(),
-			tshift,
-			paintw,
-			width(),
-			_siteNameLines,
-			style::al_left,
-			0,
-			-1,
-			endskip,
-			false,
-			context.selection);
+			{
+				.position = style::rtlpoint(
+					inner.left(),
+					tshift,
+					width() - paintw),
+				.availableWidth = paintw,
+				.palette = &titlePalette,
+				.paused = context.paused,
+				.selection = context.selection,
+				.elisionLines = _siteNameLines,
+				.elisionRemoveFromEnd = endskip,
+			});
 		const auto hint = hintData();
 		if (hint && (paintw > hint->widthBefore + hint->size.width())) {
 			auto color = cache->icon;
@@ -1245,8 +1251,6 @@ void WebPage::draw(Painter &p, const PaintContext &context) const {
 			p.drawText(rect, hint->text, style::al_center);
 		}
 		tshift += lineHeight;
-
-		p.setTextPalette(stm->textPalette);
 	}
 	p.setPen(stm->historyTextFg);
 	if (_titleLines) {
@@ -1256,19 +1260,22 @@ void WebPage::draw(Painter &p, const PaintContext &context) const {
 		const auto titleWidth = sponsored
 			? (paintw - (_pixh ? (_pixh + st::webPagePhotoDelta) : 0))
 			: paintw;
-		_title.drawLeftElided(
+		_title.draw(
 			p,
-			inner.left(),
-			tshift,
-			titleWidth,
-			width(),
-			_titleLines,
-			style::al_left,
-			0,
-			-1,
-			endskip,
-			false,
-			toTitleSelection(context.selection));
+			{
+				.position = style::rtlpoint(
+					inner.left(),
+					tshift,
+					width() - titleWidth),
+				.availableWidth = titleWidth,
+				.palette = _siteNameLines
+					? &stm->textPalette
+					: context.textPalette.get(),
+				.paused = context.paused,
+				.selection = toTitleSelection(context.selection),
+				.elisionLines = int(_titleLines),
+				.elisionRemoveFromEnd = endskip,
+			});
 		tshift += _titleLines * lineHeight;
 	}
 	if (_descriptionLines) {
@@ -1279,7 +1286,7 @@ void WebPage::draw(Painter &p, const PaintContext &context) const {
 		const auto descriptionWidth = previewGeometry
 			? inner.width()
 			: paintw;
-		_parent->prepareCustomEmojiPaint(p, context, _description);
+		_parent->prepareCustomEmojiPaint(_description);
 		_description.draw(p, {
 			.position = { inner.left(), tshift },
 			.outerWidth = width(),
@@ -1389,7 +1396,8 @@ void WebPage::draw(Painter &p, const PaintContext &context) const {
 
 				p.setFont(st::msgDateFont);
 				p.setPen(st->msgDateImgFg());
-				p.drawTextLeft(
+				Ui::DrawTextLeft(
+					p,
 					dateX + st::msgDateImgPadding.x(),
 					dateY + st::msgDateImgPadding.y(),
 					pixwidth,
@@ -1402,7 +1410,8 @@ void WebPage::draw(Painter &p, const PaintContext &context) const {
 		if (!attachAdditionalInfoText.isEmpty()) {
 			p.setFont(st::msgDateFont);
 			p.setPen(stm->msgDateFg);
-			p.drawTextLeft(
+			Ui::DrawTextLeft(
+				p,
 				st::msgPadding.left(),
 				outer.y() + outer.height() + st::mediaInBubbleSkip,
 				width(),

@@ -11,7 +11,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/call_delayed.h"
 #include "base/weak_ptr.h"
 #include "boxes/delete_messages_box.h"
-#include "boxes/peer_list_controllers.h"
 #include "boxes/sticker_set_box.h" // StickerPremiumMark
 #include "core/application.h"
 #include "core/click_handler_types.h"
@@ -255,6 +254,24 @@ void ListWidget::start() {
 		) | rpl::on_next([this] {
 			restart();
 		}, lifetime());
+
+		if (dynamic_cast<Provider*>(_provider.get())
+			|| globalMediaProvider()) {
+			session().data().itemViewRefreshRequest(
+			) | rpl::on_next([=](not_null<const HistoryItem*> item) {
+				const auto layout = _provider->lookupLayout(item);
+				if (!layout
+					|| layout->getItem() != item
+					|| !LayoutAvailabilityChanged(layout)) {
+					return;
+				}
+				_contextMenu = nullptr;
+				_scrollTopState = ListScrollTopState();
+				_zoom = std::make_unique<ListZoom>(this);
+				restart();
+				update();
+			}, lifetime());
+		}
 
 		if (_provider->type() == Type::File) {
 			// For downloads manager.
@@ -1330,7 +1347,7 @@ bool ListWidget::eventHook(QEvent *e) {
 }
 
 void ListWidget::paintEvent(QPaintEvent *e) {
-	Painter p(this);
+	auto p = QPainter(this);
 
 	if (_zoom->paint(p)) {
 		return;

@@ -51,23 +51,24 @@ public:
 	[[nodiscard]] virtual QSize rowRejectButtonSize() = 0;
 	[[nodiscard]] virtual QSize rowBanButtonSize() = 0;
 	virtual void rowPaintAccept(
-		Painter &p,
+		QPainter &p,
 		QRect geometry,
 		std::unique_ptr<Ui::RippleAnimation> &ripple,
 		int outerWidth,
 		bool over) = 0;
 	virtual void rowPaintReject(
-		Painter &p,
+		QPainter &p,
 		QRect geometry,
 		std::unique_ptr<Ui::RippleAnimation> &ripple,
 		int outerWidth,
 		bool over) = 0;
 	virtual void rowPaintBan(
-		Painter &p,
+		QPainter &p,
 		QRect geometry,
 		std::unique_ptr<Ui::RippleAnimation> &ripple,
 		int outerWidth,
 		bool over) = 0;
+
 };
 
 class Row final : public PeerListRow {
@@ -87,7 +88,7 @@ public:
 		Fn<void()> updateCallback) override;
 	void elementsStopLastRipple() override;
 	void elementsPaint(
-		Painter &p,
+		QPainter &p,
 		int outerWidth,
 		bool selected,
 		int selectedElement) override;
@@ -194,7 +195,7 @@ void Row::elementsStopLastRipple() {
 }
 
 void Row::elementsPaint(
-		Painter &p,
+		QPainter &p,
 		int outerWidth,
 		bool selected,
 		int selectedElement) {
@@ -235,19 +236,19 @@ public:
 	[[nodiscard]] QSize rowRejectButtonSize() override;
 	[[nodiscard]] QSize rowBanButtonSize() override;
 	void rowPaintAccept(
-		Painter &p,
+		QPainter &p,
 		QRect geometry,
 		std::unique_ptr<Ui::RippleAnimation> &ripple,
 		int outerWidth,
 		bool over) override;
 	void rowPaintReject(
-		Painter &p,
+		QPainter &p,
 		QRect geometry,
 		std::unique_ptr<Ui::RippleAnimation> &ripple,
 		int outerWidth,
 		bool over) override;
 	void rowPaintBan(
-		Painter &p,
+		QPainter &p,
 		QRect geometry,
 		std::unique_ptr<Ui::RippleAnimation> &ripple,
 		int outerWidth,
@@ -255,7 +256,7 @@ public:
 
 private:
 	void paintButton(
-		Painter &p,
+		QPainter &p,
 		QRect geometry,
 		const style::RoundButton &st,
 		const Ui::RoundRect &rect,
@@ -557,7 +558,7 @@ QSize RequestsBoxController::RowHelper::rowBanButtonSize() {
 }
 
 void RequestsBoxController::RowHelper::rowPaintAccept(
-		Painter &p,
+		QPainter &p,
 		QRect geometry,
 		std::unique_ptr<Ui::RippleAnimation> &ripple,
 		int outerWidth,
@@ -576,7 +577,7 @@ void RequestsBoxController::RowHelper::rowPaintAccept(
 }
 
 void RequestsBoxController::RowHelper::rowPaintReject(
-		Painter &p,
+		QPainter &p,
 		QRect geometry,
 		std::unique_ptr<Ui::RippleAnimation> &ripple,
 		int outerWidth,
@@ -595,7 +596,7 @@ void RequestsBoxController::RowHelper::rowPaintReject(
 }
 
 void RequestsBoxController::RowHelper::rowPaintBan(
-		Painter &p,
+		QPainter &p,
 		QRect geometry,
 		std::unique_ptr<Ui::RippleAnimation> &ripple,
 		int outerWidth,
@@ -615,7 +616,7 @@ void RequestsBoxController::RowHelper::rowPaintBan(
 }
 
 void RequestsBoxController::RowHelper::paintButton(
-		Painter &p,
+		QPainter &p,
 		QRect geometry,
 		const style::RoundButton &st,
 		const Ui::RoundRect &rect,
@@ -641,7 +642,7 @@ void RequestsBoxController::RowHelper::paintButton(
 	const auto textTop = geometry.y() + st.textTop;
 	p.setFont(st.style.font);
 	p.setPen(over ? st.textFgOver : st.textFg);
-	p.drawTextLeft(textLeft, textTop, outerWidth, text);
+	Ui::DrawTextLeft(p, textLeft, textTop, outerWidth, text);
 }
 
 std::unique_ptr<PeerListRow> RequestsBoxController::createRow(

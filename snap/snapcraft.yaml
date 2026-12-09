@@ -167,7 +167,7 @@ parts:
   patches:
     source: https://github.com/desktop-app/patches.git
     source-depth: 1
-    source-commit: cb0462cbe5e54f7db94d91a5986ecd32ce65943b
+    source-commit: e344ba2f93af98e41173226a12911a25f7196488
     plugin: nil
     override-pull: |
       craftctl default
@@ -197,7 +197,7 @@ parts:
   dav1d:
     source: https://github.com/videolan/dav1d.git
     source-depth: 1
-    source-tag: 1.5.4
+    source-tag: 1.5.5
     plugin: meson
     build-packages:
       - meson
@@ -213,7 +213,7 @@ parts:
   ffmpeg:
     source: https://github.com/FFmpeg/FFmpeg.git
     source-depth: 1
-    source-commit: e22a4510c982b048945052bd6a503475014b7ba0
+    source-commit: b591b1fc0f69af869a2462963b96ef8aeeb456b6
     plugin: autotools
     build-packages:
       - nasm
@@ -365,6 +365,10 @@ parts:
     source-depth: 1
     source-commit: e3dc0a85b7032e98380dec011bc8f2c2ee0d8fca
     source-subdir: contrib/minizip
+    after: [patches]
+    override-pull: |
+      craftctl default
+      git -C "$CRAFT_PART_SRC" apply "$CRAFT_STAGE"/patches/minizip/*.patch
     plugin: autotools
     autotools-configure-parameters:
       - --prefix=/usr
@@ -434,7 +438,7 @@ parts:
   qt:
     source: https://github.com/qt/qt5.git
     source-depth: 1
-    source-tag: v6.12.0
+    source-tag: v6.12.1
     source-submodules:
       - qtbase
       - qtdeclarative
@@ -530,13 +534,9 @@ parts:
     override-build: |
       cargo init --lib --vcs none --name tdesktop_rust
       printf 'pub use ::tlottie;\npub use ::wallet_engine;\npub use ::tinyasr;\npub use ::tinylid;\npub use ::tmath_c;\npub use ::tmarkdown_c;\n' > src/lib.rs
-      cargo add --path ../../tlottie/src --features c-api
-      cargo add --path ../../wallet-engine/src
-      cargo add --path ../../tinyasr/src --features c-api
-      cargo add --path ../../tinylid/src --features c-api
-      cargo add --path ../../tmath/src/ffi
-      cargo add --path ../../tmarkdown/src/ffi
-      cargo rustc --lib --release \
+      sed -E 's@path = "\.\./([^/"]+)@path = "../../\1/src@g' "$CRAFT_STAGE/patches/tdesktop_rust/Cargo.toml" > Cargo.toml
+      cp "$CRAFT_STAGE/patches/tdesktop_rust/Cargo.lock" .
+      cargo rustc --locked --lib --release \
         --crate-type staticlib --crate-type cdylib \
         -- --print native-static-libs
       LIBDIR="$CRAFT_PART_INSTALL/usr/lib/$CRAFT_ARCH_TRIPLET_BUILD_FOR"
@@ -553,6 +553,7 @@ parts:
         --library --out-dir "$INCLUDEDIR/wallet_engine" \
         target/release/libtdesktop_rust.so
     after:
+      - patches
       - tlottie
       - wallet-engine
       - tinyasr
@@ -618,7 +619,7 @@ parts:
   webrtc:
     source: https://github.com/desktop-app/tg_owt.git
     source-depth: 1
-    source-commit: a9aea5d1b0bb02a9646941906d671186e9b8bace
+    source-commit: 3c0cd50d09e268004a9b83702692760da415e3e4
     plugin: cmake
     build-environment:
       - CXXFLAGS: ${CXXFLAGS:+$CXXFLAGS }-include /usr/include/c++/$(c++ -dumpversion)/math.h

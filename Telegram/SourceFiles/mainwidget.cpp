@@ -129,6 +129,17 @@ void ClearBotStartToken(PeerData *peer) {
 	return true;
 }
 
+[[nodiscard]] Window::SessionController *LocalDraftWindow(
+		not_null<Data::Thread*> thread) {
+	const auto session = &thread->session();
+	for (const auto &window : session->windows()) {
+		if (window->activeChatCurrent().thread() == thread) {
+			return window;
+		}
+	}
+	return session->tryResolveWindow();
+}
+
 base::options::toggle ForceComposeSearchOneColumn({
 	.id = kForceComposeSearchOneColumn,
 	.name = "Force embedded search in chats",
@@ -394,12 +405,21 @@ MainWidget::MainWidget(
 	session().changes().entryUpdates(
 		Data::EntryUpdate::Flag::LocalDraftSet
 	) | rpl::on_next([=](const Data::EntryUpdate &update) {
+		const auto thread = update.entry->asThread();
+		const auto sublist = thread->asSublist();
+		if (thread->asTopic() || (sublist && sublist->parentChat())) {
+			if (LocalDraftWindow(thread) != controller.get()) {
+				return;
+			}
+			session().local().unregisterDraftSource(
+				thread->owningHistory(),
+				Data::DraftKey::Local(
+					thread->topicRootId(),
+					thread->monoforumPeerId()));
+		}
 		auto params = Window::SectionShow();
 		params.reapplyLocalDraft = true;
-		controller->showThread(
-			update.entry->asThread(),
-			ShowAtUnreadMsgId,
-			params);
+		controller->showThread(thread, ShowAtUnreadMsgId, params);
 		controller->hideLayer();
 	}, lifetime());
 
@@ -722,7 +742,7 @@ bool MainWidget::filesOrForwardDrop(
 	}
 	if (data->hasFormat(u"application/x-td-forward"_q)) {
 		auto draft = Data::ForwardDraft{
-			.ids = session().data().takeMimeForwardIds(),
+			.ids = session().data().takeMimeForwardIds(data),
 		};
 		if (setForwardDraft(thread, std::move(draft))) {
 			return true;
@@ -769,9 +789,9 @@ void MainWidget::textDrop(
 		thread,
 		text,
 		[=](const QString &text) {
-			(_mainSection
+			return _mainSection
 				? _mainSection->insertTextAtCursor(text)
-				: _history->insertTextAtCursor(text));
+				: _history->insertTextAtCursor(text);
 		});
 }
 
@@ -871,9 +891,10 @@ void MainWidget::searchMessages(
 		return;
 	}
 	auto tags = Data::SearchTagsFromQuery(query);
-	const auto archiveWindow = (_controller->windowId().type
-		== Window::SeparateType::Archive);
+	const auto type = _controller->windowId().type;
+	const auto archiveWindow = (type == Window::SeparateType::Archive);
 	if (_dialogs
+		&& (type != Window::SeparateType::News)
 		&& (!archiveWindow || inChat.folder())
 		&& (!ForceComposeSearchOneColumn.value()
 			|| !isOneColumn()
@@ -1491,7 +1512,8 @@ void MainWidget::showHistory(
 		}
 		const auto unavailable = peer->computeUnavailableReason();
 		if (!unavailable.isEmpty()) {
-			if (!isPrimary()) {
+			if (!isPrimary()
+				&& (windowId().type != Window::SeparateType::News)) {
 				_controller->window().close();
 			} else if (params.activation != anim::activation::background) {
 				_controller->show(Ui::MakeInformBox(unavailable));
@@ -1595,6 +1617,7 @@ void MainWidget::showHistory(
 			params.highlight);
 		memento->setSilentMissingMessage(params.silentMissingMessage);
 		memento->setFromNews(params.fromNews);
+		memento->setVideoTimestamp(params.videoTimestamp);
 		using OriginMessage = SectionShow::OriginMessage;
 		if (const auto origin = std::get_if<OriginMessage>(&params.origin)) {
 			if (origin->id && origin->id.peer == peerId) {
@@ -1919,7 +1942,8 @@ void MainWidget::showFirstSection(
 }
 
 void MainWidget::closeFirstSection(anim::type animated) {
-	if (!_firstSection) {
+	if (!_firstSection
+		|| (windowId().type == Window::SeparateType::News)) {
 		return;
 	}
 	const auto shown = !_firstSection->isHidden();
@@ -3297,7 +3321,10 @@ bool MainWidget::eventFilter(QObject *o, QEvent *e) {
 			if (event->button() == Qt::BackButton) {
 				const auto fromFirstSection = _firstSection
 					&& (widget == _firstSection.data()
-						|| _firstSection->isAncestorOf(widget));
+						|| _firstSection->isAncestorOf(widget)
+						|| (!_firstSection->isHidden()
+							&& (windowId().type
+								== Window::SeparateType::News)));
 				if (!Core::App().hideMediaView()
 					&& !_controller->window().closeLayerByBackButton()) {
 					if (fromFirstSection) {

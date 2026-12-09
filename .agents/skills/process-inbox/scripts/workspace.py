@@ -102,6 +102,7 @@ BUILD_LOCK_PROCESS_NAMES = {
 	"rcc.exe",
 	"uic.exe",
 }
+BUILD_OPTION_PREFIX_PATTERN = re.compile(r"@?|[-/][\w:=-]*")
 # mspdbsrv.exe idles on after the build it served; its CPU still counts
 HOST_LOAD_BUILD_TOOLS = BUILD_LOCK_PROCESS_NAMES - {"mspdbsrv.exe"}
 COMPILE_ERROR_MARK_PATTERN = re.compile(r"\berror C[0-9]+")
@@ -140,6 +141,9 @@ HOST_LOAD_TOP = 3
 HOST_LOAD_SAMPLES_FILE = "host_load_samples.jsonl"
 RELAUNCH_POLL_INTERVAL = 0.5
 FILETIME_UNIX_EPOCH_SECONDS = 11644473600
+PROCESS_TERMINATE = 0x1
+PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+PROCESS_TELEMETRY_BUFFER_SIZE = 1 << 18
 BUILD_RESERVATION_FILE = "build-reservation.json"
 BUILD_RESERVATION_MAX_SECONDS = 1200.0
 BUILD_RESERVATION_POLL_INTERVAL = 1.0
@@ -2189,19 +2193,16 @@ def ensure_no_persisted_commit_hashes(root, exempt=()):
 
 
 PROJECT_SYNC_REFS = ("shared", "rewrite-from")
+SOURCE_TASK_REFS = ("base", "green", "run", *PROJECT_SYNC_REFS, "rewrite-to")
 
 
 def delete_source_refs(config, task_id, retain_implementation=False):
 	source = Path(config["source_root"])
-	names = ("run",) if retain_implementation else (
-		"run", "green", "base", *PROJECT_SYNC_REFS,
-	)
-	for name in names:
-		value = source_task_ref(task_id, name)
-		if resolved_ref(source, value) is not None:
-			run_git(source, "update-ref", "-d", value)
-	if not retain_implementation:
-		clear_module_sync_refs(source, task_id)
+	kept = ("base", "green") if retain_implementation else ()
+	for name in SOURCE_TASK_REFS:
+		if name not in kept:
+			set_task_ref(source, task_id, name, None)
+	clear_module_sync_refs(source, task_id)
 
 
 def transfer_source_refs(config, source_task, target_task):
@@ -2213,7 +2214,7 @@ def transfer_source_refs(config, source_task, target_task):
 		raise WorkspaceError(
 			f"Carried source refs are incomplete or stale for {source_task}"
 		)
-	for name in ("base", "green", "run", *PROJECT_SYNC_REFS):
+	for name in SOURCE_TASK_REFS:
 		value = resolved_ref(source, source_task_ref(source_task, name))
 		target = source_task_ref(target_task, name)
 		if value is None:
@@ -2227,6 +2228,25 @@ def transfer_source_refs(config, source_task, target_task):
 				module, target_task, name, task_ref(module, source_task, name),
 			)
 			set_task_ref(module, source_task, name, None)
+
+
+def carry_rewrite_boundary(source, task_id):
+	"""Move a pending rewrite-to to its copy after a fixup autosquash.
+
+	The autosquash rewrites the commits after the fork of the old run tip
+	and HEAD one for one, in the same order, so the boundary moves to the
+	commit at its old position. When the two counts differ the ref stays,
+	and project-sync refuses to use it.
+	"""
+	boundary = task_ref(source, task_id, "rewrite-to")
+	run = task_ref(source, task_id, "run")
+	if boundary is None or run is None or is_ancestor(source, boundary):
+		return
+	fork = run_git(source, "merge-base", run, "HEAD").stdout.strip()
+	old = linear_commits(source, fork, run)
+	new = linear_commits(source, fork, "HEAD")
+	if boundary in old and len(old) == len(new):
+		set_task_ref(source, task_id, "rewrite-to", new[old.index(boundary)])
 
 
 def command_source_begin(args):
@@ -2281,6 +2301,7 @@ def command_source_begin(args):
 			if green_value is not None:
 				run_git(source, "update-ref", "-d", green)
 			state = "reconciled" if base_value is not None else "initialized"
+	carry_rewrite_boundary(source, args.task)
 	run_git(source, "update-ref", run, "HEAD")
 	print(json.dumps({
 		"task": args.task,
@@ -2359,7 +2380,7 @@ def ensure_task_branch(config, slot, task):
 
 
 def fetch_remote(repo, remote):
-	run_git(repo, "fetch", "--quiet", "--no-recurse-submodules", remote)
+	run_git(repo, "fetch", "--quiet", "--prune", "--no-recurse-submodules", remote)
 
 
 def tree_gitlinks(repo, revision):
@@ -2452,36 +2473,58 @@ def set_index_gitlink(repo, path, revision):
 	run_git(repo, "update-index", "--add", "--cacheinfo", f"160000,{revision},{path}")
 
 
-def replay_commits(repo, commits, onto, adjust=None):
+def replay_commits(
+		repo, commits, onto, adjust=None, *, take_recorded_resolutions=False):
 	"""Cherry-pick commits onto a detached onto, keeping authors and messages.
 
 	A commit that becomes empty is dropped and maps to its predecessor.
 	Returns the new tip and a map from each replayed commit to its copy.
 	"""
 	run_git(repo, "checkout", "--quiet", "--detach", onto)
+	# rerere runs only after the pick, whose unmerged paths prove a real conflict
+	options = ["-c", "rerere.enabled=false"] if take_recorded_resolutions else []
 	mapping = {}
 	tip = onto
 	for commit in commits:
-		pick = run_git(repo, "cherry-pick", "--no-commit", commit, check=False)
-		if pick.returncode and not literal_paths(
-			repo, "diff", "--name-only", "--diff-filter=U",
+		before = tip
+		pick = run_git(
+			repo, *options, "cherry-pick", "--no-commit", commit, check=False,
+		)
+		conflicted = (
+			literal_paths(repo, "diff", "--name-only", "--diff-filter=U")
+			if pick.returncode else []
+		)
+		if pick.returncode and (
+			(take_recorded_resolutions and pick.returncode != 1) or not conflicted
 		):
 			raise WorkspaceError(
 				f"Could not replay {commit} in {repo}: "
 				+ (pick.stderr.strip() or pick.stdout.strip())
 			)
+		resolved = []
+		if pick.returncode and take_recorded_resolutions:
+			run_git(repo, "rerere", "--rerere-autoupdate")
+			left = literal_paths(repo, "diff", "--name-only", "--diff-filter=U")
+			resolved = [path for path in conflicted if path not in left]
 		if adjust is not None:
 			adjust(commit)
 		unmerged = literal_paths(repo, "diff", "--name-only", "--diff-filter=U")
 		if unmerged:
-			raise WorkspaceError(
-				f"Replaying {commit} in {repo} conflicts in: " + ", ".join(unmerged)
-			)
+			message = f"Replaying {commit} in {repo} conflicts in: " + ", ".join(unmerged)
+			if take_recorded_resolutions:
+				message += f"\n{repo}: first pick {commits[0]}, onto {onto}"
+			raise WorkspaceError(message)
 		if run_git(repo, "diff", "--cached", "--quiet", check=False).returncode:
 			run_git(repo, "commit", "--quiet", "--no-edit", "-C", commit)
 			tip = resolved_ref(repo, "HEAD")
 		run_git(repo, "cherry-pick", "--quit", check=False)
 		mapping[commit] = tip
+		if resolved:
+			print(
+				f"Replaying {commit} in {repo} took recorded resolutions,"
+				f" {before} -> {tip}: " + ", ".join(resolved),
+				file=sys.stderr,
+			)
 	return tip, mapping
 
 
@@ -2494,13 +2537,16 @@ def restore_repository(repo, branch, head):
 		run_git(repo, "checkout", "--quiet", "--force", "--detach", head)
 
 
-def rewrite_project_history(source, commits, onto, ranges, targets):
+def rewrite_project_history(
+		source, commits, onto, ranges, targets, *,
+		take_recorded_resolutions=False):
 	"""Replay tdesktop commits onto onto, rebasing their submodule commits.
 
 	ranges maps a submodule path to the (older, newer) pins its project
 	commits span; targets maps it to the commit those are rebased onto. Every
-	pin a replayed commit sets is rewritten to its rebased copy. On failure
-	every touched repository is restored to where it was.
+	pin a replayed commit sets is rewritten to its rebased copy. A submodule
+	that lacks its target fetches its origin first. On failure every touched
+	repository is restored to where it was.
 	"""
 	branch = current_branch(source)
 	original = resolved_ref(source, "HEAD")
@@ -2508,14 +2554,20 @@ def rewrite_project_history(source, commits, onto, ranges, targets):
 	for path, (older, _) in ranges.items():
 		target = targets.get(path)
 		if target is not None and target != older:
-			protect_worktrees_from_submodule_target(source / path, target)
+			module = source / path
+			if resolved_ref(module, target) is None:
+				fetch_remote(module, "origin")
+			protect_worktrees_from_submodule_target(module, target)
 	with git_safe_termination():
 		return replay_project_history(
 			source, commits, onto, ranges, targets, branch, original,
+			take_recorded_resolutions=take_recorded_resolutions,
 		)
 
 
-def replay_project_history(source, commits, onto, ranges, targets, branch, original):
+def replay_project_history(
+		source, commits, onto, ranges, targets, branch, original, *,
+		take_recorded_resolutions=False):
 	touched = []
 	pins = {}
 	try:
@@ -2530,6 +2582,7 @@ def replay_project_history(source, commits, onto, ranges, targets, branch, origi
 			fetch_nested_pins(module, target)
 			_, mapping = replay_commits(
 				module, linear_commits(module, older, newer), target,
+				take_recorded_resolutions=take_recorded_resolutions,
 			)
 			mapping[older] = target
 			pins[path] = mapping
@@ -2545,7 +2598,10 @@ def replay_project_history(source, commits, onto, ranges, targets, branch, origi
 					)
 				set_index_gitlink(source, path, mapping[pin])
 
-		tip, mapping = replay_commits(source, commits, onto, adjust)
+		tip, mapping = replay_commits(
+			source, commits, onto, adjust,
+			take_recorded_resolutions=take_recorded_resolutions,
+		)
 		run_git(source, "update-ref", f"refs/heads/{branch}", tip, original)
 		run_git(source, "checkout", "--quiet", branch)
 		update_source_submodules(source)
@@ -2603,7 +2659,8 @@ def reconcile_task_refs(source, task_id, carried_from=None):
 def project_task_config(args):
 	config, slot = task_action_config(args)
 	source = Path(config["source_root"])
-	task = load_state(slot, state_path(slot, args.task))
+	state = state_path(slot, args.task)
+	task = load_state(slot, state)
 	if task["project"] is None:
 		raise WorkspaceError(f"{args.task} is standalone; it has no project branch")
 	ensure_task_branch(config, slot, task)
@@ -2615,7 +2672,7 @@ def project_task_config(args):
 		raise WorkspaceError("The local task baseline ref is missing")
 	if MIRROR_REMOTE not in run_git(source, "remote").stdout.split():
 		raise WorkspaceError(f"Project branches need a {MIRROR_REMOTE} remote")
-	return config, source, task
+	return config, source, task, state.parent / ".local" / "absorbed"
 
 
 def remote_branch_tip(repo, remote, branch):
@@ -2693,12 +2750,16 @@ def command_project_sync(args):
 	refs (in tdesktop and in each project submodule), so that a push after a
 	base rebase leases against exactly what was incorporated. A base rebase
 	skips the commits the base already has by patch. It keeps the pre-rebase
-	tip as `rewrite-from` until it is published, and the project branch tips
-	of the other submodules whose pins it moves as their `rewrite-from`; if
-	the shared branch or one of those moves first, that unpublished rewrite
-	is discarded and redone on the new history instead of overwriting it.
+	tip as `rewrite-from` and its own result as `rewrite-to` until it is
+	published, and the project branch tips of the other submodules whose pins
+	it moves as their `rewrite-from`; if the shared branch or one of those
+	moves first, that unpublished rewrite is discarded and redone on the new
+	history instead of overwriting it. The task's commits above `rewrite-to`
+	survive a discard: they are replayed last, on top of the redone history
+	and any new base rebase. If a step fails after such a discard, the branch
+	and the task refs are put back as they were before the sync.
 	"""
-	config, source, task = project_task_config(args)
+	config, source, task, record = project_task_config(args)
 	project = task["project"]
 	fetch_remote(source, MIRROR_REMOTE)
 	remote_tip = remote_branch_tip(source, MIRROR_REMOTE, project)
@@ -2708,145 +2769,235 @@ def command_project_sync(args):
 		fix = resolved_ref(source, args.base_fix)
 		if fix is None:
 			raise WorkspaceError(f"Unknown base fix commit: {args.base_fix}")
-	discarded = False
 	head = resolved_ref(source, "HEAD")
 	rewrite_from = task_ref(source, args.task, "rewrite-from")
+	boundary = task_ref(source, args.task, "rewrite-to")
 	if rewrite_from is not None and remote_tip == head:
 		set_task_ref(source, args.task, "rewrite-from", None)
+		set_task_ref(source, args.task, "rewrite-to", None)
 		clear_module_sync_refs(source, args.task, ("rewrite-from",))
+		rewrite_from = boundary = None
 	elif rewrite_from is not None and (
+		boundary is None or not is_ancestor(source, boundary)
+	):
+		raise WorkspaceError(
+			f"{source_task_ref(args.task, 'rewrite-to')} must point at the commit "
+			"where the pending base rebase ended, on this branch; find that commit "
+			"in the local history or reflog, point the ref at it, then rerun "
+			"project-sync"
+		)
+	discarded = rewrite_from is not None and (
 		remote_tip != shared
 		or recorded_module_tips_moved(source, args.task, project, rewrite_from)
-	):
-		protect_worktrees_from_submodule_target(source, rewrite_from)
-		run_git(source, "reset", "--quiet", "--hard", rewrite_from)
-		update_source_submodules(source)
-		set_task_ref(source, args.task, "rewrite-from", None)
-		clear_module_sync_refs(source, args.task)
-		reconcile_task_refs(source, args.task, task["carried_from"])
-		discarded = True
-		fix = None
-	head = resolved_ref(source, "HEAD")
-	base = task_ref(source, args.task, "base")
-	own = linear_commits(source, base, head)
-	ranges = submodule_ranges(source, base, own)
-	tips = module_branch_tips(source, ranges, project, {})
-	targets = {}
-	diverged = False
-	for path, (_, pin) in ranges.items():
-		module = source / path
-		pinned = gitlink_at(source, remote_tip, path) if remote_tip else None
-		tip = tips[path]
-		if absorbed_branch(module, pin, tip):
-			# A leftover whose commits the pin carries is no work to build on;
-			# project-push moves it to the pin.
-			tip = None
-		targets[path] = (
-			tip
-			if tip is not None and (pinned is None or is_ancestor(module, pinned, tip))
-			else pinned
-		)
-		if (
-			remote_tip != head
-			and tip is not None
-			and tip != task_ref(module, args.task, "shared")
-			and not is_ancestor(module, tip, pin)
-		):
-			diverged = True
-	moved = (
-		remote_tip is not None
-		and remote_tip != shared
-		and not is_ancestor(source, remote_tip, head)
 	)
-	synced = False
-	if moved or diverged:
-		head, mapping = rewrite_project_history(
-			source,
-			own,
-			remote_tip if moved else base,
-			ranges,
-			targets,
-		)
-		reconcile_task_refs(source, args.task, task["carried_from"])
-		if fix is not None:
-			fix = mapping.get(fix, fix)
-		synced = True
-	set_task_ref(source, args.task, "shared", remote_tip)
-	rebased = False
-	base_fix = None
-	if args.onto:
-		remote, _, name = args.onto.partition("/")
-		if not name:
-			raise WorkspaceError(f"--onto needs a remote branch, found {args.onto!r}")
-		fetch_remote(source, remote)
-		onto = remote_branch_tip(source, remote, name)
-		if onto is None:
-			raise WorkspaceError(f"Remote branch does not exist: {args.onto}")
-		fork = run_git(source, "merge-base", onto, head).stdout.strip()
-		history = linear_commits(source, fork, head)
-		commits = history
-		if fork != onto:
-			carried = {
-				line[2:]
-				for line in run_git(source, "cherry", onto, head).stdout.splitlines()
-				if line.startswith("- ")
-			}
-			commits = [commit for commit in history if commit not in carried]
-		reorder = False
-		if fix is not None:
-			if fix not in commits:
-				raise WorkspaceError("The base fix is not a commit of this project branch")
-			others = [commit for commit in commits if commit != fix]
-			fixed = changed_files(source, fix)
-			if gitlink_changes(source, fix) or fixed & set().union(
-				*(changed_files(source, commit) for commit in others)
+	suffix = []
+	if discarded:
+		suffix = [
+			commit for commit in linear_commits(source, boundary, head)
+			if commit != fix
+		]
+	saved = {}
+	modules = {}
+	if suffix:
+		saved = {name: task_ref(source, args.task, name) for name in SOURCE_TASK_REFS}
+		modules = {
+			module: {name: task_ref(module, args.task, name) for name in PROJECT_SYNC_REFS}
+			for module in recorded_modules(source, args.task)
+		}
+	original = head
+	tips = {}
+	observed = {}
+	try:
+		if discarded:
+			protect_worktrees_from_submodule_target(source, rewrite_from)
+			run_git(source, "reset", "--quiet", "--hard", rewrite_from)
+			update_source_submodules(source)
+			set_task_ref(source, args.task, "rewrite-from", None)
+			set_task_ref(source, args.task, "rewrite-to", None)
+			clear_module_sync_refs(source, args.task)
+			for module in modules:
+				for name in PROJECT_SYNC_REFS:
+					set_task_ref(module, args.task, name, None)
+			reconcile_task_refs(source, args.task, task["carried_from"])
+			fix = boundary = None
+		head = resolved_ref(source, "HEAD")
+		base = task_ref(source, args.task, "base")
+		own = linear_commits(source, base, head)
+		ranges = submodule_ranges(source, base, own)
+		module_branch_tips(source, ranges, project, tips)
+		targets = {}
+		diverged = False
+		for path, (_, pin) in ranges.items():
+			module = source / path
+			pinned = gitlink_at(source, remote_tip, path) if remote_tip else None
+			tip = tips[path]
+			if absorbed_branch(module, pin, tip, record, path):
+				# A leftover whose commits the pin carries is no work to build on;
+				# project-push moves it to the pin.
+				tip = None
+			targets[path] = (
+				tip
+				if tip is not None and (pinned is None or is_ancestor(module, pinned, tip))
+				else pinned
+			)
+			if (
+				remote_tip != head
+				and tip is not None
+				and tip != task_ref(module, args.task, "shared")
+				and not is_ancestor(module, tip, pin)
 			):
-				raise WorkspaceError(
-					"A base fix may touch only files no project commit changes"
-				)
-			reorder = commits[0] != fix
-			commits = [fix] + others
-		if fork != onto or reorder:
-			# A retained commit may move a pin back from one a carried commit set.
-			ranges = submodule_ranges(
-				source,
-				fork,
-				history,
-				set().union(*(gitlink_changes(source, commit) for commit in commits)),
-			)
-			module_branch_tips(
-				source, submodule_ranges(source, fork, commits), project, tips,
-			)
-			rewrite_from = task_ref(source, args.task, "rewrite-from") or head
-			observed = module_branch_tips(
-				source,
-				[
-					path for path in owned_modules(
-						source, changed_gitlinks(source, rewrite_from, onto),
-					)
-					if path not in tips
-				],
-				project,
-				{},
-			)
+				diverged = True
+		moved = (
+			remote_tip is not None
+			and remote_tip != shared
+			and not is_ancestor(source, remote_tip, head)
+		)
+		synced = False
+		if moved or diverged:
 			head, mapping = rewrite_project_history(
 				source,
-				commits,
-				onto,
+				own,
+				remote_tip if moved else base,
 				ranges,
-				{path: gitlink_at(source, onto, path) for path in ranges},
+				targets,
 			)
-			for path in owned_modules(source, observed):
-				set_task_ref(source / path, args.task, "rewrite-from", observed[path])
-			set_task_ref(source, args.task, "rewrite-from", rewrite_from)
 			reconcile_task_refs(source, args.task, task["carried_from"])
-			rebased = True
-			if fix is not None and mapping[fix] != onto:
-				base_fix = mapping[fix]
-		elif fix is not None:
-			base_fix = fix
-	for path, tip in tips.items():
-		set_task_ref(source / path, args.task, "shared", tip)
+			if fix is not None:
+				fix = mapping.get(fix, fix)
+			if boundary in mapping:
+				boundary = mapping[boundary]
+				set_task_ref(source, args.task, "rewrite-to", boundary)
+			synced = True
+		set_task_ref(source, args.task, "shared", remote_tip)
+		rebased = False
+		base_fix = None
+		if args.onto:
+			remote, _, name = args.onto.partition("/")
+			if not name:
+				raise WorkspaceError(f"--onto needs a remote branch, found {args.onto!r}")
+			fetch_remote(source, remote)
+			onto = remote_branch_tip(source, remote, name)
+			if onto is None:
+				raise WorkspaceError(f"Remote branch does not exist: {args.onto}")
+			fork = run_git(source, "merge-base", onto, head).stdout.strip()
+			history = linear_commits(source, fork, head)
+			commits = history
+			if fork != onto:
+				carried = {
+					line[2:]
+					for line in run_git(source, "cherry", onto, head).stdout.splitlines()
+					if line.startswith("- ")
+				}
+				commits = [commit for commit in history if commit not in carried]
+			reorder = False
+			if fix is not None:
+				if fix not in commits:
+					raise WorkspaceError("The base fix is not a commit of this project branch")
+				others = [commit for commit in commits if commit != fix]
+				fixed = changed_files(source, fix)
+				if gitlink_changes(source, fix) or fixed & set().union(
+					*(changed_files(source, commit) for commit in others)
+				):
+					raise WorkspaceError(
+						"A base fix may touch only files no project commit changes"
+					)
+				reorder = commits[0] != fix
+				commits = [fix] + others
+			if fork != onto or reorder:
+				# A retained commit may move a pin back from one a carried commit set.
+				ranges = submodule_ranges(
+					source,
+					fork,
+					history,
+					set().union(*(gitlink_changes(source, commit) for commit in commits)),
+				)
+				module_branch_tips(
+					source, submodule_ranges(source, fork, commits), project, tips,
+				)
+				rewrite_from = task_ref(source, args.task, "rewrite-from") or head
+				module_branch_tips(
+					source,
+					[
+						path for path in owned_modules(
+							source, changed_gitlinks(source, rewrite_from, onto),
+						)
+						if path not in tips
+					],
+					project,
+					observed,
+				)
+				head, mapping = rewrite_project_history(
+					source,
+					commits,
+					onto,
+					ranges,
+					{path: gitlink_at(source, onto, path) for path in ranges},
+					take_recorded_resolutions=True,
+				)
+				if boundary is None:
+					boundary = head
+				else:
+					prefix = (
+						history[:history.index(boundary) + 1]
+						if boundary in history
+						else []
+					)
+					boundary = onto
+					for commit in commits:
+						# The base fix, moved to the front, belongs below the boundary.
+						if commit in prefix or commit == fix:
+							boundary = mapping[commit]
+				for path in owned_modules(source, observed):
+					set_task_ref(source / path, args.task, "rewrite-from", observed[path])
+				set_task_ref(source, args.task, "rewrite-from", rewrite_from)
+				set_task_ref(source, args.task, "rewrite-to", boundary)
+				reconcile_task_refs(source, args.task, task["carried_from"])
+				rebased = True
+				if fix is not None and mapping[fix] != onto:
+					base_fix = mapping[fix]
+			elif fix is not None:
+				base_fix = fix
+		if suffix:
+			ranges = submodule_ranges(source, saved["rewrite-to"], suffix)
+			read = [path for path in ranges if path not in tips]
+			module_branch_tips(source, ranges, project, tips)
+			targets = {}
+			for path, (older, newer) in ranges.items():
+				module = source / path
+				pinned = targets[path] = gitlink_at(source, head, path)
+				tip = tips[path]
+				if tip is None or absorbed_branch(module, newer, tip, record, path):
+					continue
+				if pinned is None or is_ancestor(module, pinned, tip):
+					targets[path] = tip
+				elif path in read and not is_ancestor(module, tip, pinned) and (
+					is_ancestor(module, tip, older) or not is_ancestor(module, tip, newer)
+				):
+					raise WorkspaceError(
+						f"{path} branch {project} has commits the redone history does "
+						"not pin; bring them in, then rerun project-sync\n"
+						f"{path}: tip {tip}, pin {pinned}"
+					)
+			head, _ = rewrite_project_history(source, suffix, head, ranges, targets)
+			reconcile_task_refs(source, args.task, task["carried_from"])
+		for path, tip in tips.items():
+			set_task_ref(source / path, args.task, "shared", tip)
+	except BaseException:
+		if not suffix:
+			raise
+		if resolved_ref(source, "HEAD") != original:
+			protect_worktrees_from_submodule_target(source, original)
+			run_git(source, "reset", "--quiet", "--hard", original)
+			update_source_submodules(source)
+		for path in {*tips, *observed}:
+			for name in PROJECT_SYNC_REFS:
+				set_task_ref(source / path, args.task, name, None)
+		for module, values in modules.items():
+			for name, value in values.items():
+				set_task_ref(module, args.task, name, value)
+		for name, value in saved.items():
+			set_task_ref(source, args.task, name, value)
+		raise
 	print(json.dumps({
 		"task": args.task,
 		"branch": project,
@@ -2881,25 +3032,99 @@ def live_branch_tip(repo, remote, branch):
 	return listed[0] if listed else None
 
 
-def absorbed_branch(repo, pin, tip):
+def patch_ids(repo, revisions):
+	"""The patch id of each non-merge commit of revisions that has a diff.
+
+	Unlike git cherry, these ids keep whitespace, so two changes that differ
+	only in spaces, even inside a string, do not match.
+	"""
+	log = run_git_binary(
+		repo, "log", "-p", "--no-merges", "--no-color", "--format=commit %H", revisions,
+	)
+	listed = run_git_process(
+		["git", "-C", str(repo), "patch-id", "--verbatim"],
+		input=log,
+		stdout=subprocess.PIPE,
+	).stdout.decode("ascii").split()
+	return dict(zip(listed[1::2], listed[0::2]))
+
+
+def absorbed_branch(repo, pin, tip, record, path):
 	"""Whether every commit of a submodule project branch is already in pin.
 
 	A project branch left over from an earlier cycle, whose commits the base
 	took in under new hashes, rebases onto pin as pin itself. A tip that is
-	pin's ancestor is not a leftover; callers handle it first.
+	pin's ancestor is not a leftover; callers handle it first. Each leftover
+	commit counts as carried only when git cherry finds it in pin and pin
+	has the same patch id for it, spaces included. A commit the base took in
+	with a hand-resolved diff, or with other spaces, has another patch, and
+	a merge or an empty commit has no patch id. Such a leftover counts only
+	when the performer, having compared it with pin, put the line
+	`<tip> <pin> <path>` for exactly these values in record, the task's
+	`.local/absorbed`. Without a record (None) only the automatic test
+	applies.
 	"""
-	return tip is not None and not is_ancestor(repo, tip, pin) and not any(
+	if tip is None or is_ancestor(repo, tip, pin):
+		return False
+	if not any(
 		line.startswith("+")
 		for line in run_git(repo, "cherry", pin, tip).stdout.splitlines()
-	)
+	):
+		carried = set(patch_ids(repo, f"{tip}..{pin}").values())
+		own = patch_ids(repo, f"{pin}..{tip}")
+		commits = run_git(repo, "rev-list", f"{pin}..{tip}").stdout.split()
+		if all(own.get(commit) in carried for commit in commits):
+			return True
+	if record is None:
+		return False
+	try:
+		lines = record.read_bytes().splitlines()
+	except FileNotFoundError:
+		return False
+	return f"{tip} {pin} {path}".encode("utf-8") in lines
+
+
+def ensure_module_work_kept(source, path, slug, pin, tip, head, previous, record):
+	"""Refuse to move a submodule project branch from tip to pin if that drops work.
+
+	Nothing is lost when tip is absent, or behind, at or ahead of pin. Nor
+	when tip is at or below a pin set before the rebase to head: by a
+	tdesktop head in previous, or by one of its commits that head lacks,
+	since the rebase carried that work onto pin. Nor when pin already
+	carries tip as a leftover (absorbed_branch).
+	"""
+	module = source / path
+	if tip is None or is_ancestor(module, tip, pin) or is_ancestor(module, pin, tip):
+		return
+	replaced = run_git(
+		source, "rev-list", *previous, "--not", head, "--", path,
+	).stdout.split()
+	for commit in [*previous, *replaced]:
+		old = gitlink_at(source, commit, path)
+		if old is not None and is_ancestor(module, tip, old):
+			return
+	if not absorbed_branch(module, pin, tip, record, path):
+		raise WorkspaceError(
+			f"{path} branch {slug} has commits the rebased pin lacks\n"
+			f"{path}: tip {tip}, pin {pin}"
+		)
+
+
+def on_remote_branch(repo, commit):
+	return bool(run_git(
+		repo, "branch", "--remotes", "--contains", commit,
+	).stdout.strip())
 
 
 def module_publications(source, head, project):
 	"""Top-level submodules whose pinned commit the project branch publishes.
 
 	A pin already on some remote branch needs nothing unless the submodule
-	has a project branch to keep up to date. Nested submodules are not
-	covered, so a pinned nested commit must already be on a remote branch.
+	has a project branch to keep up to date. Such a submodule is fetched
+	first, so a branch deleted on the remote no longer counts as having the
+	pin. Without a project (None) only pins on no remote branch are listed.
+	Nested submodules are not covered, so a pinned nested commit must
+	already be on a remote branch.
 	"""
 	unpublished = run_git(
 		source, "rev-list", head, "--not",
@@ -2934,12 +3159,15 @@ def module_publications(source, head, project):
 						"project branches cover only top-level submodules, so "
 						"publish that nested commit first"
 					)
-		contained = bool(run_git(
-			module, "branch", "--remotes", "--contains", published,
-		).stdout.strip())
+		contained = on_remote_branch(module, published)
+		if project is None:
+			if not contained:
+				result.append((path, module, published, contained))
+			continue
 		if contained and remote_branch_tip(module, "origin", project) is None:
 			continue
-		result.append((path, module, published, contained))
+		fetch_remote(module, "origin")
+		result.append((path, module, published, on_remote_branch(module, published)))
 	return result
 
 
@@ -2952,7 +3180,7 @@ def command_project_push(args):
 	project-slug grammar, which makes every pin fetchable, then
 	tdesktop moves, then the submodule project branches.
 	"""
-	config, source, task = project_task_config(args)
+	config, source, task, record = project_task_config(args)
 	project = task["project"]
 	fetch_remote(source, MIRROR_REMOTE)
 	head = resolved_ref(source, "HEAD")
@@ -2964,24 +3192,38 @@ def command_project_push(args):
 			f"{MIRROR_REMOTE}/{project} has commits this branch lacks; rerun project-sync"
 		)
 	publications = module_publications(source, head, project)
+	# A rewritten push moves the parent first, or its retry finds it moved,
+	# and the loop below then forces a module tip the sync read either way.
+	landed = args.rewritten and (rewritten or remote_tip == head)
+	if args.rewritten:
+		previous = {task_ref(source, args.task, "rewrite-from"), shared} - {None}
+		names = ("shared", "rewrite-from") if landed else ("shared",)
+		for path, module, pin, _ in publications:
+			tip = remote_branch_tip(module, "origin", project)
+			if tip in {task_ref(module, args.task, name) for name in names}:
+				ensure_module_work_kept(
+					source, path, project, pin, tip, head, previous, record,
+				)
 	if rewritten:
 		staging = f"_staging/{project}/{config['checkout_tag']}"
 		for _, module, pin, contained in publications:
 			if not contained:
 				push_branch(module, "origin", pin, staging, force=True)
 		push_branch(source, MIRROR_REMOTE, head, project, lease=shared)
+	# Once the parent landed, only this same push finishes the rewrite:
+	# project-sync would drop the refs it checks.
+	retry = {"retry": "project-push"} if landed else {}
 	modules = []
 	for path, module, pin, contained in publications:
-		fetch_remote(module, "origin")
 		tip = remote_branch_tip(module, "origin", project)
 		if tip is None:
 			if contained:
 				continue
-			push_branch(module, "origin", pin, project)
+			push_branch(module, "origin", pin, project, **retry)
 		elif tip == pin or is_ancestor(module, pin, tip):
 			continue
 		elif is_ancestor(module, tip, pin):
-			push_branch(module, "origin", pin, project)
+			push_branch(module, "origin", pin, project, **retry)
 		elif args.rewritten and (
 			tip == task_ref(module, args.task, "shared")
 			# Nobody published on top of this rewrite, so a commit there that
@@ -2989,13 +3231,14 @@ def command_project_push(args):
 			# unpublished half, which that checkout replays at its next sync.
 			or live_branch_tip(source, MIRROR_REMOTE, project) == head
 		):
-			push_branch(module, "origin", pin, project, lease=tip)
-		elif absorbed_branch(module, pin, tip):
+			push_branch(module, "origin", pin, project, lease=tip, **retry)
+		elif absorbed_branch(module, pin, tip, record, path):
 			# Rebasing the leftover onto the pin drops all of its commits.
-			push_branch(module, "origin", pin, project, lease=tip)
+			push_branch(module, "origin", pin, project, lease=tip, **retry)
 		else:
 			raise WorkspaceError(
-				f"{path} branch {project} moved since project-sync; rerun project-sync"
+				f"{path} branch {project} moved since project-sync; rerun project-sync\n"
+				f"{path}: tip {tip}, pin {pin}"
 			)
 		modules.append(path)
 	if args.base_fix:
@@ -3015,6 +3258,7 @@ def command_project_push(args):
 		push_branch(source, MIRROR_REMOTE, head, project)
 	set_task_ref(source, args.task, "shared", None)
 	set_task_ref(source, args.task, "rewrite-from", None)
+	set_task_ref(source, args.task, "rewrite-to", None)
 	clear_module_sync_refs(source, args.task)
 	print(json.dumps({
 		"task": args.task,
@@ -3083,15 +3327,14 @@ def publish_module_pins(source, head, branch, project):
 	such submodule branches, so a pin no remote has stops it instead.
 	"""
 	pushed = []
-	for path, module, pin, contained in module_publications(source, head, branch):
+	for path, module, pin, contained in module_publications(
+		source, head, branch if project else None,
+	):
 		if not project:
-			if contained:
-				continue
 			raise WorkspaceError(
 				f"Branch {branch} pins a {path} commit on no remote branch; ask "
 				"the owner where it belongs before switching"
 			)
-		fetch_remote(module, "origin")
 		tip = remote_branch_tip(module, "origin", branch)
 		if tip is None:
 			if contained:
@@ -3262,26 +3505,32 @@ def commit_records(source, span):
 	return result
 
 
-def push_rebased_project(source, slug, head, lease, tag):
+def push_rebased_project(source, slug, head, lease, tag, previous):
 	"""Publish a rebased project branch the way project-push --rewritten does.
 
 	New submodule commits go first to this checkout's staging branch, so every
 	pin is fetchable, then tdesktop moves under its lease, then the submodule
-	project branches under theirs.
+	project branches under theirs. A submodule branch at or ahead of its pin
+	stays, and nothing moves when one has commits that neither its pin nor
+	previous, the branch before the rebase, carries.
 	"""
 	publications = module_publications(source, head, slug)
-	staging = f"_staging/{slug}/{tag}"
 	tips = {}
-	for path, module, pin, contained in publications:
-		fetch_remote(module, "origin")
+	for path, module, pin, _ in publications:
 		tips[path] = remote_branch_tip(module, "origin", slug)
+		ensure_module_work_kept(source, path, slug, pin, tips[path], head, [previous], None)
+	staging = f"_staging/{slug}/{tag}"
+	for _, module, pin, contained in publications:
 		if not contained:
 			push_branch(module, "origin", pin, staging, force=True, retry="project-switch")
 	push_branch(source, MIRROR_REMOTE, head, slug, lease=lease, retry="project-switch")
 	pushed = []
 	for path, module, pin, contained in publications:
 		tip = tips[path]
-		if tip == pin or (tip is None and contained):
+		if tip is None:
+			if contained:
+				continue
+		elif tip == pin or is_ancestor(module, pin, tip):
 			continue
 		push_branch(module, "origin", pin, slug, lease=tip, retry="project-switch")
 		pushed.append(path)
@@ -3332,7 +3581,8 @@ def rebase_project_branch(source, own, slug, onto, bases, tag):
 
 	Everything else between the old and the new base is replaced by the new
 	base. A project commit the new base already has, by patch or by the same
-	subject and trailer, is not replayed. A failed push restores the branch.
+	subject and trailer, is not replayed. A failed push restores the branch,
+	unless it created private/<slug> at the new tip.
 	"""
 	head = resolved_ref(source, "HEAD")
 	fork = run_git(source, "merge-base", onto, head, check=False).stdout.strip()
@@ -3375,9 +3625,10 @@ def rebase_project_branch(source, own, slug, onto, bases, tag):
 			run_git(source, "reset", "--quiet", "--hard", onto)
 			update_source_submodules(source)
 			new_head = onto
-		submodules = push_rebased_project(source, slug, new_head, lease, tag)
+		submodules = push_rebased_project(source, slug, new_head, lease, tag, head)
 	except BaseException:
-		if resolved_ref(source, "HEAD") != head:
+		created = None if lease else remote_branch_tip(source, MIRROR_REMOTE, slug)
+		if resolved_ref(source, "HEAD") not in (head, created):
 			protect_worktrees_from_submodule_target(source, head)
 			run_git(source, "reset", "--quiet", "--hard", head)
 			update_source_submodules(source)
@@ -3404,7 +3655,8 @@ def refresh_project_base(config, slot, source, slug, task_id, requires):
 	A release-only move waits while another checkout has a task of the project
 	in progress. Returns None when the branch is current, otherwise what was
 	found and done, with an error instead when the rebase or push failed and
-	the branch was left as it was.
+	the branch was left as it was, unless that push had created private/<slug>
+	at the new tip.
 	"""
 	release = None
 	if PUBLIC_REMOTE in run_git(source, "remote").stdout.split():
@@ -3566,16 +3818,29 @@ def command_project_switch(args):
 			PROJECT_BASE_BRANCH if previous in live else None,
 			reset=False,
 		)
-	if owned:
+	# The alpha fallback cannot place a deleted branch on a release, so refresh first.
+	deleted = (
+		not owned
+		and remote_branch_tip(source, MIRROR_REMOTE, slug) is None
+		and resolved_ref(source, f"refs/heads/{slug}") is not None
+	)
+	if owned or deleted:
 		protect_worktrees_from_submodule_target(source, f"refs/heads/{slug}")
 		run_git(source, "switch", "--quiet", slug)
 		update_source_submodules(source)
-	else:
+	if not owned:
+		task_id = getattr(args, "task", None)
+		requires = getattr(args, "require", None) or []
+		refresh = deleted and refresh_project_base(config, slot, source, slug, task_id, requires)
+		if refresh and "error" in refresh:
+			raise WorkspaceError(refresh["error"])
 		result.update(enter_project_branch(source, slug))
-		result["base_refresh"] = refresh_project_base(
-			config, slot, source, slug,
-			getattr(args, "task", None), getattr(args, "require", None) or [],
-		)
+		if not refresh or refresh["onto"] is None:
+			entered = resolved_ref(source, "HEAD")
+			refresh = refresh_project_base(config, slot, source, slug, task_id, requires)
+			if refresh and "error" in refresh and resolved_ref(source, "HEAD") != entered:
+				raise WorkspaceError(refresh["error"])
+		result["base_refresh"] = refresh
 	print(json.dumps(result, indent=2, sort_keys=True))
 
 
@@ -4073,6 +4338,25 @@ def executable_killed_on_abort(exe):
 			raise
 
 
+def stable_process_creations(read):
+	def snapshot():
+		try:
+			return windows_process_snapshot(HOST_LOAD_SNAPSHOT_SIZE)[1]
+		except (OSError, MemoryError):
+			return {}
+
+	before = snapshot()
+	result = read()
+	after = snapshot()
+	# one creation time on both sides means one process held the pid through the query
+	return result, {
+		pid: record["created"]
+		for pid, record in before.items()
+		if record["created"] > 0
+		and after.get(pid, {}).get("created") == record["created"]
+	}
+
+
 def windows_process_records():
 	if sys.platform != "win32":
 		return []
@@ -4081,12 +4365,15 @@ def windows_process_records():
 		"Select-Object ProcessId,ParentProcessId,Name,ExecutablePath,CommandLine | "
 		"ConvertTo-Json -Compress"
 	)
-	result = subprocess.run(
-		["powershell", "-NoProfile", "-Command", script],
-		stdout=subprocess.PIPE,
-		stderr=subprocess.PIPE,
-		text=True,
-	)
+	try:
+		result, creations = stable_process_creations(lambda: subprocess.run(
+			["powershell", "-NoProfile", "-Command", script],
+			stdout=subprocess.PIPE,
+			stderr=subprocess.PIPE,
+			text=True,
+		))
+	except OSError:
+		return []
 	if result.returncode or not result.stdout.strip():
 		return []
 	try:
@@ -4102,14 +4389,37 @@ def windows_process_records():
 			parent_pid = int(row["ParentProcessId"])
 		except (KeyError, TypeError, ValueError):
 			continue
+		if pid not in creations:
+			continue
 		records.append({
 			"pid": pid,
 			"parent_pid": parent_pid,
 			"name": str(row.get("Name") or ""),
 			"executable": str(row.get("ExecutablePath") or ""),
 			"command_line": str(row.get("CommandLine") or ""),
+			"created": creations[pid],
 		})
 	return records
+
+
+def executable_process_identities(exe):
+	seen = set()
+	for _ in range(2):
+		pids, creations = stable_process_creations(
+			lambda: processes_with_executable(exe)
+		)
+		seen.update(pids)
+		if all(pid in creations for pid in pids):
+			break
+	return [
+		{
+			"pid": pid,
+			"created": creations[pid],
+			"reason": "exact-checkout-executable",
+		}
+		for pid in pids
+		if pid in creations
+	], seen
 
 
 def windows_process_snapshot(size):
@@ -4464,7 +4774,7 @@ def host_process_snapshot(size):
 
 def locking_process_ids(paths):
 	if sys.platform != "win32" or not paths:
-		return [], None
+		return {}, None
 	import ctypes
 	from ctypes import wintypes
 
@@ -4517,7 +4827,7 @@ def locking_process_ids(paths):
 	key = ctypes.create_unicode_buffer(33)
 	started = manager.RmStartSession(ctypes.byref(session), 0, key)
 	if started:
-		return [], f"Restart Manager session failed: {started}"
+		return {}, f"Restart Manager session failed: {started}"
 	try:
 		resources = (wintypes.LPCWSTR * len(paths))(
 			*(str(path) for path in paths)
@@ -4532,7 +4842,7 @@ def locking_process_ids(paths):
 			None,
 		)
 		if registered:
-			return [], f"Restart Manager registration failed: {registered}"
+			return {}, f"Restart Manager registration failed: {registered}"
 		needed = wintypes.UINT()
 		count = wintypes.UINT()
 		reboot_reasons = wintypes.DWORD()
@@ -4544,9 +4854,9 @@ def locking_process_ids(paths):
 			ctypes.byref(reboot_reasons),
 		)
 		if status == 0:
-			return [], None
+			return {}, None
 		if status != 234:
-			return [], f"Restart Manager query failed: {status}"
+			return {}, f"Restart Manager query failed: {status}"
 		entries = (ProcessInfo * needed.value)()
 		count.value = needed.value
 		status = manager.RmGetList(
@@ -4557,11 +4867,15 @@ def locking_process_ids(paths):
 			ctypes.byref(reboot_reasons),
 		)
 		if status:
-			return [], f"Restart Manager detail query failed: {status}"
-		return sorted({
-			entries[index].process.process_id
-			for index in range(count.value)
-		}), None
+			return {}, f"Restart Manager detail query failed: {status}"
+		holders = {}
+		for index in range(count.value):
+			process = entries[index].process
+			start = process.process_start_time
+			holders[process.process_id] = (
+				(start.dwHighDateTime << 32) | start.dwLowDateTime
+			)
+		return holders, None
 	finally:
 		manager.RmEndSession(session)
 
@@ -4570,7 +4884,56 @@ def normalized_path_text(path):
 	return os.path.normcase(str(Path(path).expanduser().resolve())).casefold()
 
 
-def recoverable_build_processes(records, build_root, exe, holder_pids):
+def windows_command_arguments(command_line):
+	argument = ""
+	quoted = False
+	slashes = 0
+	index = 0
+	while index < len(command_line):
+		character = command_line[index]
+		index += 1
+		if character == "\\":
+			slashes += 1
+			continue
+		if character == '"':
+			argument += "\\" * (slashes // 2)
+			if slashes % 2:
+				argument += '"'
+			elif quoted and command_line[index:index + 1] == '"':
+				argument += '"'
+				index += 1
+			else:
+				quoted = not quoted
+		else:
+			argument += "\\" * slashes
+			if quoted or character not in " \t":
+				argument += character
+			else:
+				yield argument
+				argument = ""
+		slashes = 0
+	yield argument + "\\" * slashes
+
+
+def command_names_build_tree(command_line, build_text):
+	for argument in windows_command_arguments(command_line):
+		text = argument.casefold().replace("\\", "/")
+		index = text.find(build_text)
+		if index < 0:
+			continue
+		prefix, path = text[:index], text[index:]
+		if prefix.endswith("//?/") and build_text[1:2] == ":":
+			prefix = prefix[:-4]
+		if (
+			BUILD_OPTION_PREFIX_PATTERN.fullmatch(prefix)
+			and ".." not in path
+			and path_is_covered(path, [build_text])
+		):
+			return True
+	return False
+
+
+def recoverable_build_processes(records, build_root, exe, holders):
 	build_text = normalized_path_text(build_root)
 	build_command_text = build_text.replace("\\", "/")
 	exe_text = normalized_path_text(exe)
@@ -4583,12 +4946,17 @@ def recoverable_build_processes(records, build_root, exe, holder_pids):
 		command_line = record["command_line"]
 		if executable and normalized_path_text(executable) == exe_text:
 			reasons[pid] = "exact-checkout-executable"
-		elif name in BUILD_LOCK_PROCESS_NAMES and pid in holder_pids:
+		elif (
+			name in BUILD_LOCK_PROCESS_NAMES
+			and pid in holders
+			and holders[pid] == record["created"]
+		):
 			reasons[pid] = "direct-build-artifact-holder"
 		elif (
 			name in BUILD_LOCK_PROCESS_NAMES
 			and build_command_text
 			in command_line.casefold().replace("\\", "/")
+			and command_names_build_tree(command_line, build_command_text)
 		):
 			reasons[pid] = "exact-build-tree-command"
 	changed = True
@@ -4603,8 +4971,13 @@ def recoverable_build_processes(records, build_root, exe, holder_pids):
 				and record["parent_pid"] in reasons
 				and record["parent_pid"] in by_pid
 			):
-				reasons[pid] = "verified-build-process-descendant"
-				changed = True
+				parent = by_pid[record["parent_pid"]]
+				# a clock step can reorder creation times, the boot-scoped sequence cannot
+				older = process_sequence_number(parent["pid"], parent["created"])
+				newer = process_sequence_number(pid, record["created"])
+				if older is not None and newer is not None and older < newer:
+					reasons[pid] = "verified-build-process-descendant"
+					changed = True
 	return [
 		{
 			**by_pid[pid],
@@ -4614,31 +4987,107 @@ def recoverable_build_processes(records, build_root, exe, holder_pids):
 	]
 
 
+def process_sequence_number(pid, created):
+	if sys.platform != "win32":
+		return None
+	import ctypes
+	from ctypes import wintypes
+
+	try:
+		buffer = ctypes.create_string_buffer(PROCESS_TELEMETRY_BUFFER_SIZE)
+	except MemoryError:
+		return None
+
+	class TelemetryId(ctypes.Structure):
+		_fields_ = [
+			("header_size", wintypes.ULONG),
+			("process_id", wintypes.ULONG),
+			("process_start_key", ctypes.c_ulonglong),
+			("create_time", ctypes.c_ulonglong),
+			("create_interrupt_time", ctypes.c_ulonglong),
+			("create_unbiased_interrupt_time", ctypes.c_ulonglong),
+			("process_sequence_number", ctypes.c_ulonglong),
+		]
+
+	kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+	kernel32.OpenProcess.restype = wintypes.HANDLE
+	kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+	kernel32.CloseHandle.restype = wintypes.BOOL
+	kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+	query = ctypes.WinDLL("ntdll").NtQueryInformationProcess
+	query.restype = wintypes.LONG
+	query.argtypes = [
+		wintypes.HANDLE,
+		wintypes.ULONG,
+		ctypes.c_void_p,
+		wintypes.ULONG,
+		ctypes.POINTER(wintypes.ULONG),
+	]
+	opened = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+	if not opened:
+		return None
+	try:
+		status = query(opened, 64, buffer, PROCESS_TELEMETRY_BUFFER_SIZE, None)
+	finally:
+		kernel32.CloseHandle(opened)
+	telemetry = TelemetryId.from_buffer(buffer)
+	if (
+		status
+		or telemetry.header_size < ctypes.sizeof(TelemetryId)
+		or telemetry.create_time != created
+	):
+		return None
+	return telemetry.process_sequence_number
+
+
 def terminate_process_ids(processes):
+	if not processes:
+		return []
+	import ctypes
+	from ctypes import wintypes
+
+	kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+	handle = wintypes.HANDLE
+	filetime = ctypes.POINTER(wintypes.FILETIME)
+	for name, result, arguments in (
+		("OpenProcess", handle, [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]),
+		(
+			"GetProcessTimes",
+			wintypes.BOOL,
+			[handle, filetime, filetime, filetime, filetime],
+		),
+		("TerminateProcess", wintypes.BOOL, [handle, wintypes.UINT]),
+		("CloseHandle", wintypes.BOOL, [handle]),
+	):
+		function = getattr(kernel32, name)
+		function.restype = result
+		function.argtypes = arguments
 	results = []
 	for process in sorted(processes, key=lambda value: value["pid"], reverse=True):
-		pid = process["pid"]
-		try:
-			if sys.platform == "win32":
-				result = subprocess.run(
-					["taskkill", "/PID", str(pid), "/F"],
-					stdout=subprocess.PIPE,
-					stderr=subprocess.PIPE,
-					text=True,
-				)
-				stopped = not result.returncode
-				error = (
-					None
-					if stopped
-					else (result.stderr.strip() or result.stdout.strip())
-				)
-			else:
-				os.kill(pid, signal.SIGKILL)
-				stopped = True
-				error = None
-		except (OSError, subprocess.SubprocessError) as exception:
-			stopped = False
-			error = str(exception)
+		stopped = False
+		error = None
+		opened = kernel32.OpenProcess(
+			PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION,
+			False,
+			process["pid"],
+		)
+		if not opened:
+			error = str(ctypes.WinError(ctypes.get_last_error()))
+		else:
+			try:
+				times = [wintypes.FILETIME() for _ in range(4)]
+				if not kernel32.GetProcessTimes(opened, *times):
+					error = str(ctypes.WinError(ctypes.get_last_error()))
+				elif (
+					(times[0].dwHighDateTime << 32) | times[0].dwLowDateTime
+				) != process.get("created"):
+					error = "the pid belongs to another process now"
+				elif kernel32.TerminateProcess(opened, 1):
+					stopped = True
+				else:
+					error = str(ctypes.WinError(ctypes.get_last_error()))
+			finally:
+				kernel32.CloseHandle(opened)
 		results.append({
 			**process,
 			"stopped": stopped,
@@ -4666,6 +5115,15 @@ def build_root_matches_source(build, source):
 				normalized_path_text(line[len(prefix):])
 				== normalized_path_text(source)
 			)
+	return False
+
+
+def build_shortens_object_paths(build):
+	cache = build / "CMakeCache.txt"
+	prefix = "CMAKE_INTERMEDIATE_DIR_STRATEGY:"
+	for line in cache.read_text(encoding="utf-8", errors="replace").splitlines():
+		if line.startswith(prefix):
+			return line.partition("=")[2].upper() == "SHORT"
 	return False
 
 
@@ -4724,8 +5182,10 @@ def failed_build_objects(build, logs):
 			if unit not in units:
 				units.append(unit)
 	items = {}
+	traced = set()
 	objects = []
 	sources = []
+	uncompiled = []
 	for project, source in units:
 		if not path_inside(project, build):
 			raise WorkspaceError(
@@ -4735,6 +5195,7 @@ def failed_build_objects(build, logs):
 			items[project] = {}
 			pattern = f"{project.stem}.dir/Debug/*.tlog/Cl.items.tlog"
 			for tlog in sorted(project.parent.glob(pattern)):
+				traced.add(project)
 				text = tlog.read_text(encoding="utf-8-sig", errors="replace")
 				for line in text.splitlines():
 					item, separator, output = line.partition(";")
@@ -4745,16 +5206,34 @@ def failed_build_objects(build, logs):
 						).append(project.parent / output)
 		mapped = items[project].get(normalized_path_text(source))
 		if not mapped:
-			raise WorkspaceError(
-				f"No Debug compile item of {project} maps failed unit {source}"
-			)
+			names = {
+				f"{source.stem}.obj".casefold(),
+				f"{source.name}.obj".casefold(),
+			}
+			debug = project.parent / f"{project.stem}.dir" / "Debug"
+			unreadable = []
+			if (
+				project not in traced
+				or build_shortens_object_paths(build)
+				or any(
+					name.casefold() in names
+					for _, _, files in os.walk(debug, onerror=unreadable.append)
+					for name in files
+				)
+				or unreadable
+			):
+				raise WorkspaceError(
+					f"No Debug compile item of {project} maps failed unit {source}"
+				)
+			uncompiled.append(str(source))
+			mapped = []
 		for output in mapped:
 			path = output.resolve()
 			if path not in objects:
 				objects.append(path)
 		if str(source) not in sources:
 			sources.append(str(source))
-	return objects, sources
+	return objects, sources, uncompiled
 
 
 def command_build_lock_recover(args):
@@ -4778,7 +5257,9 @@ def command_build_lock_recover(args):
 	]
 	if not args.artifact and not failed_logs:
 		raise WorkspaceError("Pass at least one --artifact or --failed-log")
-	failed_objects, failed_sources = failed_build_objects(build, failed_logs)
+	failed_objects, failed_sources, uncompiled_sources = failed_build_objects(
+		build, failed_logs,
+	)
 	artifacts = []
 	for path in [
 		*(Path(value).expanduser().resolve() for value in args.artifact or []),
@@ -4795,19 +5276,26 @@ def command_build_lock_recover(args):
 	if args.wait:
 		time.sleep(args.wait)
 
-	exact_exe_killed = kill_processes_with_executable(exe)
+	identities, exact_pids = executable_process_identities(exe)
+	first = terminate_process_ids(identities)
+	exact_exe_killed = [process["pid"] for process in first if process["stopped"]]
 	existing = [path for path in artifacts if path.exists()]
-	holder_pids, holder_query_error = locking_process_ids(existing)
-	records = windows_process_records()
+	holders, holder_query_error = locking_process_ids(existing)
+	records = [
+		record
+		for record in windows_process_records()
+		if record["pid"] not in exact_pids
+	]
 	recoverable = recoverable_build_processes(
 		records,
 		build,
 		exe,
-		set(holder_pids),
+		holders,
 	)
 	stopped = terminate_process_ids(recoverable)
 	if stopped:
 		time.sleep(1)
+	stopped = [process for process in first if not process["stopped"]] + stopped
 
 	deleted = []
 	already_absent = []
@@ -4823,19 +5311,24 @@ def command_build_lock_recover(args):
 			delete_errors[str(path)] = str(exception)
 
 	remaining = [path for path in artifacts if path.exists()]
-	remaining_holder_pids, remaining_query_error = locking_process_ids(remaining)
-	records_by_pid = {
-		record["pid"]: record for record in windows_process_records()
-	}
+	remaining_holder_times, remaining_query_error = locking_process_ids(remaining)
+	records_by_identity = {}
+	if remaining_holder_times:
+		records_by_identity = {
+			(record["pid"], record["created"]): record
+			for record in windows_process_records()
+			if record["pid"] not in exact_pids
+		}
 	remaining_holders = [
-		records_by_pid.get(pid, {
+		records_by_identity.get((pid, created), {
 			"pid": pid,
 			"parent_pid": None,
 			"name": "",
 			"executable": "",
 			"command_line": "",
+			"created": created,
 		})
-		for pid in remaining_holder_pids
+		for pid, created in sorted(remaining_holder_times.items())
 	]
 	safe_to_retry = (
 		not delete_errors
@@ -4862,6 +5355,7 @@ def command_build_lock_recover(args):
 		"safe_to_retry": safe_to_retry,
 		"safety_basis": safety_basis,
 		"stopped_processes": stopped,
+		"uncompiled_sources": uncompiled_sources,
 		"wait_seconds": args.wait,
 	}, indent=2, sort_keys=True))
 	if not safe_to_retry:
@@ -4925,7 +5419,7 @@ def build_reservation_elapsed_ns():
 		import ctypes
 
 		elapsed = ctypes.c_ulonglong()
-		ctypes.windll.kernel32.QueryInterruptTimePrecise(ctypes.byref(elapsed))
+		ctypes.windll["api-ms-win-core-realtime-l1-1-1.dll"].QueryInterruptTimePrecise(ctypes.byref(elapsed))
 		return elapsed.value * 100
 	if sys.platform == "darwin":
 		return time.clock_gettime_ns(time.CLOCK_MONOTONIC_RAW)

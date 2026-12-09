@@ -1253,7 +1253,8 @@ std::shared_ptr<tgcalls::VideoCaptureInterface> Instance::getVideoCapture(
 	auto result = std::shared_ptr<tgcalls::VideoCaptureInterface>(
 		tgcalls::VideoCaptureInterface::Create(
 			tgcalls::StaticThreads::getThreads(),
-			startDeviceId.toStdString()));
+			startDeviceId.toStdString(),
+			isScreenCapture));
 	_videoCapture = result;
 	return result;
 }

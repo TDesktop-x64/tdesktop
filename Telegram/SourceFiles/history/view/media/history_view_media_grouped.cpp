@@ -24,10 +24,11 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/chat/message_bubble.h"
 #include "ui/text/text_options.h"
 #include "ui/grouped_layout.h"
-#include "ui/painter.h"
 #include "ui/power_saving.h"
 
 #include "styles/style_chat.h"
+
+#include <QtGui/QPainter>
 
 namespace HistoryView {
 namespace {
@@ -63,9 +64,11 @@ std::vector<Ui::GroupMediaLayout> LayoutPlaylist(
 
 GroupedMedia::Part::Part(
 	not_null<Element*> parent,
-	not_null<Data::Media*> media)
+	not_null<Data::Media*> media,
+	int groupIndex)
 : item(media->parent())
-, content(media->createView(parent, item)) {
+, content(media->createView(parent, item))
+, groupIndex(groupIndex) {
 	Assert(media->canBeGrouped());
 }
 
@@ -73,28 +76,26 @@ GroupedMedia::GroupedMedia(
 	not_null<Element*> parent,
 	const std::vector<std::unique_ptr<Data::Media>> &medias)
 : Media(parent) {
-	const auto truncated = ranges::views::all(
-		medias
-	) | ranges::views::transform([](const std::unique_ptr<Data::Media> &v) {
-		return v.get();
-	}) | ranges::views::take(kMaxSize);
-	const auto result = applyGroup(truncated);
+	for (const auto &media : medias | ranges::views::take(kMaxSize)) {
+		appendPart(media.get(), int(_parts.size()));
+	}
 
-	Ensures(result);
+	Ensures(!_parts.empty());
 }
 
 GroupedMedia::GroupedMedia(
 	not_null<Element*> parent,
 	const std::vector<not_null<HistoryItem*>> &items)
 : Media(parent) {
-	const auto medias = ranges::views::all(
-		items
-	) | ranges::views::transform([](not_null<HistoryItem*> item) {
-		return item->media();
-	}) | ranges::views::take(kMaxSize);
-	const auto result = applyGroup(medias);
+	const auto count = std::min(int(items.size()), kMaxSize);
+	for (auto i = 0; i != count; ++i) {
+		const auto item = items[i];
+		if (item->computeUnavailableReason().isEmpty()) {
+			appendPart(item->media(), i);
+		}
+	}
 
-	Ensures(result);
+	Ensures(!_parts.empty());
 }
 
 GroupedMedia::~GroupedMedia() {
@@ -225,36 +226,13 @@ QSize GroupedMedia::countCurrentSize(int newWidth) {
 		}
 		newHeight = top;
 	} else {
-		const auto initialSpacing = st::historyGroupSkip;
 		const auto factor = newWidth / float64(maxWidth());
-		const auto scale = [&](int value) {
-			return int(base::SafeRound(value * factor));
-		};
-		const auto spacing = scale(initialSpacing);
 		for (auto &part : _parts) {
-			const auto sides = part.sides;
-			const auto initialGeometry = part.initialGeometry;
-			const auto needRightSkip = !(sides & RectPart::Right);
-			const auto needBottomSkip = !(sides & RectPart::Bottom);
-			const auto initialLeft = initialGeometry.x();
-			const auto initialTop = initialGeometry.y();
-			const auto initialRight = initialLeft
-				+ initialGeometry.width()
-				+ (needRightSkip ? initialSpacing : 0);
-			const auto initialBottom = initialTop
-				+ initialGeometry.height()
-				+ (needBottomSkip ? initialSpacing : 0);
-			const auto left = scale(initialLeft);
-			const auto top = scale(initialTop);
-			const auto width = scale(initialRight)
-				- left
-				- (needRightSkip ? spacing : 0);
-			const auto height = scale(initialBottom)
-				- top
-				- (needBottomSkip ? spacing : 0);
-			part.geometry = QRect(left, top, width, height);
-
-			accumulate_max(newHeight, top + height);
+			part.geometry = Ui::ScaleGroupMediaGeometry(
+				{ part.initialGeometry, part.sides },
+				factor,
+				st::historyGroupSkip);
+			accumulate_max(newHeight, part.geometry.bottom() + 1);
 		}
 	}
 	if (_mode == Mode::Column
@@ -321,8 +299,9 @@ QMargins GroupedMedia::groupedPadding() const {
 }
 
 QRect GroupedMedia::groupItemRect(int index) const {
-	if (index >= 0 && index < int(_parts.size())) {
-		return _parts[index].geometry.translated(
+	const auto i = ranges::find(_parts, index, &Part::groupIndex);
+	if (i != end(_parts)) {
+		return i->geometry.translated(
 			0,
 			groupedPadding().top());
 	}
@@ -372,7 +351,7 @@ QImage GroupedMedia::generateSpoilerTagBackground(QRect full) const {
 }
 
 void GroupedMedia::drawHighlight(
-		Painter &p,
+		QPainter &p,
 		const PaintContext &context,
 		int top) const {
 	if (context.highlight.opacity == 0.) {
@@ -397,7 +376,7 @@ void GroupedMedia::drawHighlight(
 		const auto &part = _parts[i];
 		const auto rect = part.geometry.translated(0, skip);
 		const auto full = (!i && empty)
-			|| (subpart && IsGroupItemSelection(selection, i))
+			|| (subpart && IsGroupItemSelection(selection, part.groupIndex))
 			|| (!subpart
 				&& !selection.empty()
 				&& (selection.from < part.content->fullSelectionLength()));
@@ -417,7 +396,7 @@ void GroupedMedia::drawHighlight(
 	}
 }
 
-void GroupedMedia::draw(Painter &p, const PaintContext &context) const {
+void GroupedMedia::draw(QPainter &p, const PaintContext &context) const {
 	auto wasCache = false;
 	auto nowCache = false;
 	const auto groupPadding = groupedPadding();
@@ -441,11 +420,11 @@ void GroupedMedia::draw(Painter &p, const PaintContext &context) const {
 			? FullSelection
 			: textSelection
 			? selection
-			: IsGroupItemSelection(selection, i)
+			: IsGroupItemSelection(selection, part.groupIndex)
 			? FullSelection
 			: TextSelection());
 		const auto highlighted = (highlight.empty() && !i)
-			|| IsGroupItemSelection(highlight, i);
+			|| IsGroupItemSelection(highlight, part.groupIndex);
 		const auto highlightOpacity = highlighted
 			? context.highlight.opacity
 			: 0.;
@@ -701,10 +680,9 @@ TextSelection GroupedMedia::selectionFromQuote(
 	if (i == end(_parts)) {
 		return {};
 	}
-	const auto index = int(i - begin(_parts));
 	auto result = i->content->selectionFromQuote(quote);
 	if (result.empty()) {
-		return AddGroupItemSelection({}, index);
+		return AddGroupItemSelection({}, i->groupIndex);
 	}
 	for (auto j = i; j != begin(_parts);) {
 		result = (--j)->content->unskipSelection(result);
@@ -719,9 +697,8 @@ auto GroupedMedia::getBubbleSelectionIntervals(
 		return {};
 	}
 	auto result = std::vector<Ui::BubbleSelectionInterval>();
-	for (auto i = 0, count = int(_parts.size()); i != count; ++i) {
-		const auto &part = _parts[i];
-		if (!IsGroupItemSelection(selection, i)) {
+	for (const auto &part : _parts) {
+		if (!IsGroupItemSelection(selection, part.groupIndex)) {
 			continue;
 		}
 		const auto &geometry = part.geometry;
@@ -743,11 +720,11 @@ auto GroupedMedia::getBubbleSelectionIntervals(
 	for (auto &part : result) {
 		part.top += groupPadding.top();
 	}
-	if (IsGroupItemSelection(selection, 0)) {
+	if (IsGroupItemSelection(selection, _parts.front().groupIndex)) {
 		result.front().top -= groupPadding.top();
 		result.front().height += groupPadding.top();
 	}
-	if (IsGroupItemSelection(selection, _parts.size() - 1)) {
+	if (IsGroupItemSelection(selection, _parts.back().groupIndex)) {
 		result.back().height = height() - result.back().top;
 	}
 	return result;
@@ -773,43 +750,16 @@ void GroupedMedia::clickHandlerPressedChanged(
 	}
 }
 
-template <typename DataMediaRange>
-bool GroupedMedia::applyGroup(const DataMediaRange &medias) {
-	if (validateGroupParts(medias)) {
-		return true;
-	}
-
-	auto modeChosen = false;
-	for (const auto media : medias) {
-		const auto mediaMode = DetectMode(media);
-		if (!modeChosen) {
-			_mode = mediaMode;
-			modeChosen = true;
-		} else if (mediaMode != _mode) {
-			continue;
-		}
-		_parts.push_back(Part(_parent, media));
-	}
+void GroupedMedia::appendPart(
+		not_null<Data::Media*> media,
+		int groupIndex) {
+	const auto mode = DetectMode(media);
 	if (_parts.empty()) {
-		return false;
+		_mode = mode;
+	} else if (mode != _mode) {
+		return;
 	}
-
-	Ensures(_parts.size() <= kMaxSize);
-	return true;
-}
-
-template <typename DataMediaRange>
-bool GroupedMedia::validateGroupParts(
-		const DataMediaRange &medias) const {
-	auto i = 0;
-	const auto count = _parts.size();
-	for (const auto media : medias) {
-		if (i >= count || _parts[i].item != media->parent()) {
-			return false;
-		}
-		++i;
-	}
-	return (i == count);
+	_parts.emplace_back(_parent, media, groupIndex);
 }
 
 not_null<Media*> GroupedMedia::main() const {

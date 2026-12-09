@@ -98,6 +98,27 @@ bool DraftsAreEqual(const Draft *a, const Draft *b) {
 		&& (a->webpage == b->webpage);
 }
 
+RichDraftDiscard PrepareRichDraftDiscard(
+		not_null<History*> history,
+		DraftKey key,
+		const FullReplyTo &reply,
+		bool previewShown) {
+	const auto local = previewShown ? history->draft(key) : nullptr;
+	const auto keepLocal = local && !local->textWithTags.text.isEmpty();
+	if (keepLocal && !history->session().supportMode()) {
+		return { .cloud = *local, .keepLocal = true };
+	}
+	return {
+		.cloud = Draft(
+			TextWithTags(),
+			reply,
+			SuggestOptions(),
+			MessageCursor(),
+			WebPageDraft()),
+		.keepLocal = keepLocal,
+	};
+}
+
 void ApplyPeerCloudDraft(
 		not_null<Main::Session*> session,
 		PeerId peerId,
@@ -170,6 +191,14 @@ void ApplyPeerCloudDraft(
 		return;
 	}
 
+	if (richMessage && (topicRootId || !session->supportMode())) {
+		const auto previous = history->cloudDraft(
+			topicRootId,
+			monoforumPeerId);
+		if (previous && !previous->hasRichMessage()) {
+			history->clearLocalDraft(topicRootId, monoforumPeerId);
+		}
+	}
 	history->setCloudDraft(std::move(cloudDraft));
 	history->applyCloudDraft(topicRootId, monoforumPeerId);
 }
@@ -184,6 +213,14 @@ void ClearPeerCloudDraft(
 	if (history->skipCloudDraftUpdate(topicRootId, monoforumPeerId, date)) {
 		return;
 	}
+	const auto key = DraftKey::Local(topicRootId, monoforumPeerId);
+	const auto cloud = history->cloudDraft(topicRootId, monoforumPeerId);
+	const auto local = (cloud && cloud->hasRichMessage())
+		? history->draft(key)
+		: nullptr;
+	auto kept = (local && !local->textWithTags.text.isEmpty())
+		? std::make_unique<Draft>(*local)
+		: nullptr;
 
 	if (GetEnhancedBool("disable_cloud_draft_sync")) {
 		return;
@@ -191,6 +228,9 @@ void ClearPeerCloudDraft(
 
 	history->clearCloudDraft(topicRootId, monoforumPeerId);
 	history->applyCloudDraft(topicRootId, monoforumPeerId);
+	if (kept) {
+		history->setDraft(key, std::move(kept));
+	}
 }
 
 void SetChatLinkDraft(not_null<PeerData*> peer, TextWithEntities draft) {

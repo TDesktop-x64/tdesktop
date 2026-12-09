@@ -56,7 +56,7 @@ RightAction::RightAction(not_null<Ui::RpWidget*> parent)
 }
 
 void RightAction::paintEvent(QPaintEvent *e) {
-	auto p = Painter(this);
+	auto p = QPainter(this);
 	st::usernamesReorderIcon.paintInCenter(p, rect());
 }
 
@@ -158,7 +158,7 @@ int UsernamesList::Row::resizeGetHeight(int newWidth) {
 }
 
 void UsernamesList::Row::paintEvent(QPaintEvent *e) {
-	auto p = Painter(this);
+	auto p = QPainter(this);
 
 	const auto paintOver = (isOver() || isDown()) && !isDisabled();
 	Ui::SettingsButton::paintBg(p, e->rect(), paintOver);
@@ -191,7 +191,8 @@ void UsernamesList::Row::paintEvent(QPaintEvent *e) {
 		? _st.statusFgOver
 		: _st.statusFg);
 	p.setFont(st::contactsStatusFont);
-	p.drawTextLeft(
+	Ui::DrawTextLeft(
+		p,
 		_st.statusPosition.x(),
 		_st.statusPosition.y(),
 		width() - _st.statusPosition.x(),

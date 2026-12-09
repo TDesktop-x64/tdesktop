@@ -26,11 +26,12 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "lang/lang_instance.h"
 #include "lang/lang_keys.h"
 #include "lang/translate_provider.h"
+#include "lang/translate_target.h"
 #include "main/main_session.h"
 #include "mtproto/sender.h"
 #include "spellcheck/platform/platform_language.h"
 #include "ui/boxes/choose_language_box.h"
-#include "ui/effects/loading_element.h"
+#include "ui/effects/skeleton_rows.h"
 #include "ui/layers/generic_box.h"
 #include "ui/text/text_utilities.h"
 #include "GoogleAppTranslator.h"
@@ -357,7 +358,7 @@ bool ShowRichArticlePage(
 	constexpr auto kMaxLines = 3;
 	const auto loading = box->addRow(object_ptr<SlideWrap<RpWidget>>(
 		box,
-		CreateLoadingTextWidget(
+		Ui::Skeleton::CreateTextWidget(
 			box,
 			st::aboutLabel.style,
 			kMaxLines,
@@ -569,6 +570,9 @@ object_ptr<BoxContent> EditSkipTranslationLanguages() {
 	};
 	auto result = Box(ChooseLanguageBox, std::move(title), [=](
 			std::vector<LanguageId> &&list) {
+		if (list.empty()) {
+			return;
+		}
 		Core::App().settings().setSkipTranslationLanguages(
 			std::move(list));
 		Core::App().saveSettingsDelayed();
@@ -603,6 +607,22 @@ object_ptr<BoxContent> ChooseTranslateToBox(
 	}, selected, false, nullptr);
 }
 
+LanguageId DefaultTranslateTo(LanguageId offeredFrom) {
+	const auto current = LanguageId{
+		QLocale(Lang::LanguageIdOrDefault(Lang::Id())).language()
+	};
+	if (current
+		&& (current != offeredFrom)
+		&& HasTranslationTargetCode(current)) {
+		return current;
+	}
+	const auto english = LanguageId{ QLocale::English };
+	if (english != offeredFrom) {
+		return english;
+	}
+	return LanguageId{ QLocale::Spanish };
+}
+
 LanguageId ChooseTranslateTo(not_null<History*> history) {
 	return ChooseTranslateTo(history->translateOfferedFrom());
 }
@@ -626,7 +646,11 @@ LanguageId ChooseTranslateTo(
 		LanguageId offeredFrom,
 		LanguageId savedTo,
 		const std::vector<LanguageId> &skip) {
-	return (offeredFrom != savedTo) ? savedTo : skip.front();
+	if (offeredFrom != savedTo) {
+		return savedTo;
+	}
+	const auto i = ranges::find_if(skip, HasTranslationTargetCode);
+	return (i != end(skip)) ? *i : DefaultTranslateTo(offeredFrom);
 }
 
 } // namespace Ui

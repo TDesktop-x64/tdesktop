@@ -186,7 +186,7 @@ private:
 	[[nodiscard]] bool inVisibleArea(QPoint position) const;
 	[[nodiscard]] int lookupSelectedIndex(QPoint position) const;
 	void setSelected(int index);
-	void activateStripSelection();
+	void activateStripSelection(bool big = false);
 	void paintKeyboardSelection(QPainter &p);
 	[[nodiscard]] bool handleMenuKey(QWidget *target, QKeyEvent *e);
 	void moveGridSelection(int key);

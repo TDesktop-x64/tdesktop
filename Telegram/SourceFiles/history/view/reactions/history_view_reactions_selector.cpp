@@ -982,17 +982,17 @@ void Selector::mouseReleaseEvent(QMouseEvent *e) {
 #endif // !Q_OS_UNIX
 	}
 	_pressed = -1;
-	activateStripSelection();
+	activateStripSelection(e->button() == Qt::RightButton);
 }
 
-void Selector::activateStripSelection() {
+void Selector::activateStripSelection(bool big) {
 	const auto selected = _strip->selected();
 	if (selected == Strip::AddedButton::Expand) {
 		expand();
 	} else if (const auto id = std::get_if<Data::ReactionId>(&selected)) {
 		if (!id->empty()) {
 			auto chosen = lookupChosen(*id);
-			chosen.big = (e->button() == Qt::RightButton);
+			chosen.big = big;
 			_chosen.fire(std::move(chosen));
 		}
 	}

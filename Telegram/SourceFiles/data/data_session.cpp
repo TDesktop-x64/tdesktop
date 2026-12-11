@@ -65,6 +65,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/data_user.h"
 #include "data/data_web_page.h"
 #include "dialogs/dialogs_entry.h"
+#include "dialogs/dialogs_indexed_list.h"
 #include "dialogs/dialogs_row.h"
 #include "export/view/export_view_panel_controller.h"
 #include "export/export_manager.h"
@@ -407,6 +408,20 @@ Session::Session(not_null<Main::Session*> session)
 
 	_chatsList.unreadStateChanges(
 	) | rpl::on_next([=] {
+		notifyUnreadBadgeChanged();
+	}, _lifetime);
+
+	rpl::merge(
+		_chatsFilters->changed(),
+		_chatListEntryRefreshes.events(
+		) | rpl::filter([](const ChatListEntryRefresh &event) {
+			return event.filterId
+				&& event.existenceChanged
+				&& Dialogs::IsInArchive(event.key.entry());
+		}) | rpl::to_empty
+	) | rpl::filter([] {
+		return GetEnhancedBool("exclude_archive_unread");
+	}) | rpl::on_next([=] {
 		notifyUnreadBadgeChanged();
 	}, _lifetime);
 
@@ -3732,11 +3747,11 @@ HistoryItem *Session::addNewMessage(
 }
 
 int Session::unreadBadge() const {
-	return computeUnreadBadge(_chatsList.unreadState());
+	return computeUnreadBadge(unreadBadgeState());
 }
 
 int Session::unreadWithMentionsBadge() const {
-	auto state = _chatsList.unreadState();
+	auto state = unreadBadgeState();
 	if (state.mentions) {
 		state.messages -= state.mentions;
 	}
@@ -3744,29 +3759,63 @@ int Session::unreadWithMentionsBadge() const {
 }
 
 bool Session::unreadBadgeMuted() const {
-	return computeUnreadBadgeMuted(_chatsList.unreadState());
+	return computeUnreadBadgeMuted(unreadBadgeState());
 }
 
 bool Session::unreadWithMentionsBadgeMuted() const {
-	const auto state = _chatsList.unreadState();
+	const auto state = unreadBadgeState();
 	return !state.mentions && computeUnreadBadgeMuted(state);
 }
 
 int Session::unreadBadgeIgnoreOne(Dialogs::Key key) const {
-	const auto remove = (key && key.entry()->inChatList())
-		? key.entry()->chatListUnreadState()
-		: Dialogs::UnreadState();
-	return computeUnreadBadge(_chatsList.unreadState() - remove);
+	return computeUnreadBadge(unreadBadgeStateIgnoreOne(key));
 }
 
 bool Session::unreadBadgeMutedIgnoreOne(Dialogs::Key key) const {
 	if (!Core::App().settings().includeMutedCounter()) {
 		return false;
 	}
-	const auto remove = (key && key.entry()->inChatList())
+	return computeUnreadBadgeMuted(unreadBadgeStateIgnoreOne(key));
+}
+
+Dialogs::UnreadState Session::unreadBadgeState() const {
+	auto result = _chatsList.unreadState();
+	if (GetEnhancedBool("exclude_archive_unread")) {
+		result -= archiveOnlyUnreadState();
+	}
+	return result;
+}
+
+Dialogs::UnreadState Session::unreadBadgeStateIgnoreOne(
+		Dialogs::Key key) const {
+	const auto remove = (key
+		&& key.entry()->inChatList()
+		&& !(GetEnhancedBool("exclude_archive_unread")
+			&& Dialogs::IsOnlyInArchive(key.entry())))
 		? key.entry()->chatListUnreadState()
 		: Dialogs::UnreadState();
-	return computeUnreadBadgeMuted(_chatsList.unreadState() - remove);
+	return unreadBadgeState() - remove;
+}
+
+Dialogs::UnreadState Session::archiveOnlyUnreadState() const {
+	const auto archive = folderLoaded(Folder::kId);
+	if (!archive || !archive->inChatList()) {
+		return {};
+	}
+	auto result = archive->chatListUnreadState();
+	for (const auto &row : *archive->chatsList()->indexed()) {
+		const auto entry = row->entry();
+		if (Dialogs::IsOnlyInArchive(entry)) {
+			continue;
+		}
+		auto state = entry->chatListUnreadState();
+		// The main list counts the archive as all muted.
+		state.messagesMuted = state.messages;
+		state.chatsMuted = state.chats;
+		state.marksMuted = state.marks;
+		result -= state;
+	}
+	return result;
 }
 
 rpl::producer<> Session::unreadBadgeChanges() const {

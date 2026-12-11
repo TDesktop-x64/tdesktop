@@ -530,8 +530,10 @@ if customRunCommand:
 stage('patches', """
     git clone https://github.com/desktop-app/patches.git
     cd patches
+win:
     git checkout 9fe617ab53d7699e9f7d39c6f6f4104b1b48e50b
 mac:
+    git checkout 47234fa75bda53262975f12f63b82fef3417efc8
     sed -i '' "s/10.13/$MACOSX_DEPLOYMENT_TARGET/g" macos_meson_*.txt
     git clone https://github.com/desktop-app/qt6_highsierra_patches.git qt6_highsierra
     cd qt6_highsierra

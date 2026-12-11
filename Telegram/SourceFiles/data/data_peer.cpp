@@ -1,4 +1,4 @@
-﻿/*
+/*
 This file is part of Telegram Desktop,
 the official desktop application for the Telegram messaging service.
 
@@ -46,8 +46,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QRandomGenerator>
 #include "ui/boxes/confirm_box.h"
 #include "ui/chat/chat_style.h"
-#include "ui/image/image.h"
-#include "ui/text/text_options.h"
 #include "ui/empty_userpic.h"
 #include "ui/ui_utility.h"
 #include "ui/unread_badge.h"

@@ -167,7 +167,7 @@ parts:
   patches:
     source: https://github.com/desktop-app/patches.git
     source-depth: 1
-    source-commit: e344ba2f93af98e41173226a12911a25f7196488
+    source-commit: 47234fa75bda53262975f12f63b82fef3417efc8
     plugin: nil
     override-pull: |
       craftctl default
@@ -230,6 +230,7 @@ parts:
       - --disable-network
       - --disable-autodetect
       - --disable-everything
+      - --disable-iamf
       - --extra-libs=-lm
       - --enable-libdav1d
       - --enable-libopenh264
@@ -423,6 +424,12 @@ parts:
   opus:
     source: https://downloads.xiph.org/releases/opus/opus-1.6.1.tar.gz
     source-checksum: sha256/6ffcb593207be92584df15b32466ed64bbec99109f007c82205f0194572411a1
+    after: [patches]
+    override-pull: |
+      craftctl default
+      for patch in "$CRAFT_STAGE"/patches/opus/*.patch; do
+        patch -d "$CRAFT_PART_SRC" -p1 < "$patch"
+      done
     plugin: autotools
     build-environment:
       - CFLAGS: ${CFLAGS:+$CFLAGS }-O2 -DUSE_WEIGHTS_FILE
@@ -619,7 +626,7 @@ parts:
   webrtc:
     source: https://github.com/desktop-app/tg_owt.git
     source-depth: 1
-    source-commit: 3c0cd50d09e268004a9b83702692760da415e3e4
+    source-commit: b0f60203a4348eb4062346a18276170a499f9234
     plugin: cmake
     build-environment:
       - CXXFLAGS: ${CXXFLAGS:+$CXXFLAGS }-include /usr/include/c++/$(c++ -dumpversion)/math.h
@@ -634,6 +641,7 @@ parts:
       - -DCMAKE_INSTALL_PREFIX=/usr
     prime: [-./*]
     after:
+      - dav1d
       - ffmpeg
       - mozjpeg
       - opus

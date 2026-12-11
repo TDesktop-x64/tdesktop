@@ -11,6 +11,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/unixtime.h"
 #include "core/application.h"
 #include "core/click_handler_types.h"
+#include "core/mime_type.h"
 #include "core/version.h"
 #include "lang/lang_keys.h"
 #include "main/main_account.h"
@@ -220,7 +221,11 @@ void Launch(const QString &filepath, LaunchMode mode) {
 			return;
 		}
 		Ui::PreventDelayedActivation();
-		Platform::File::UnsafeLaunch(filepath);
+		if (Core::FileExtension(filepath).isEmpty()) {
+			Platform::File::UnsafeShowOpenWith(filepath);
+		} else {
+			Platform::File::UnsafeLaunch(filepath);
+		}
 	});
 }
 
@@ -415,7 +420,7 @@ QString ImagesOrAllFilter() {
 QString PhotoVideoFilesFilter() {
 	return u"Image and Video Files (*"_q
 		+ Ui::ImageExtensions().join(u" *"_q)
-		+ u" *.mp4 *.mov *.m4v);;"_q
+		+ u" *.mp4 *.mov *.m4v *.webm);;"_q
 		+ AllFilesFilter();
 }
 

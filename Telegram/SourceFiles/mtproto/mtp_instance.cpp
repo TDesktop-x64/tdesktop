@@ -8,7 +8,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "mtproto/mtp_instance.h"
 
 #include "mtproto/details/mtproto_dcenter.h"
-#include "mtproto/details/mtproto_rsa_public_key.h"
 #include "mtproto/special_config_request.h"
 #include "mtproto/session.h"
 #include "mtproto/mtproto_config.h"
@@ -16,7 +15,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "mtproto/config_loader.h"
 #include "mtproto/sender.h"
 #include "storage/localstorage.h"
-#include "calls/calls_instance.h"
 #include "main/main_account.h" // Account::configUpdated.
 #include "core/application.h"
 #include "core/core_settings.h"
@@ -382,6 +380,11 @@ Instance::Private::Private(
 			_configLoader->setProxyEnabled(_proxySettings.isEnabled());
 		}
 	}, _lifetime);
+
+	Core::App().proxyChanges(
+	) | rpl::on_next([=](const Core::Application::ProxyChange &) {
+		_httpUnixtimeLoader = nullptr;
+	}, _lifetime);
 }
 
 void Instance::Private::start() {
@@ -553,7 +556,11 @@ void Instance::Private::badConfigurationError(const ProxyData &proxy) {
 }
 
 void Instance::Private::syncHttpUnixtime() {
-	if (base::unixtime::http_valid() || _httpUnixtimeLoader) {
+	// Only a fake-TLS MTProto proxy needs this request going around it.
+	if (base::unixtime::http_valid()
+		|| _httpUnixtimeLoader
+		|| (_proxySettings.isEnabled()
+			&& _proxySettings.selected().type != ProxyData::Type::Mtproto)) {
 		return;
 	}
 	_httpUnixtimeLoader = std::make_unique<SpecialConfigRequest>([=] {

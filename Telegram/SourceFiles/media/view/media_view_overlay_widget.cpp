@@ -29,7 +29,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "calls/calls_instance.h"
 #include "core/application.h"
 #include "core/click_handler_types.h"
-#include "core/core_screenshot_protection.h"
 #include "core/crash_reports.h"
 #include "core/file_utilities.h"
 #include "core/mime_type.h"
@@ -65,7 +64,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "main/main_account.h"
 #include "main/main_domain.h" // Domain::activeSessionValue.
 #include "main/main_session.h"
-#include "main/main_session_settings.h"
 #include "media/audio/media_audio.h"
 #include "media/player/media_player_instance.h"
 #include "media/stories/media_stories_post.h"
@@ -84,7 +82,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "menu/menu_sponsored.h"
 #include "platform/platform_file_utilities.h"
 #include "platform/platform_overlay_widget.h"
-#include "platform/platform_specific.h"
 #include "platform/platform_text_recognition.h"
 #include "storage/file_download.h"
 #include "storage/storage_account.h"
@@ -98,7 +95,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/platform/ui_platform_utility.h"
 #include "ui/platform/ui_platform_window_title.h"
 #include "ui/text/format_values.h"
-#include "ui/text/text_utilities.h"
 #include "ui/toast/toast.h"
 #include "ui/widgets/menu/menu_add_action_callback.h"
 #include "ui/widgets/menu/menu_add_action_callback_factory.h"
@@ -127,10 +123,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "styles/style_ttl_media.h"
 
 #include <QGraphicsOpacityEffect>
-
-#ifdef Q_OS_MACOS
-#include "platform/mac/touchbar/mac_touchbar_media_view.h"
-#endif // Q_OS_MACOS
 
 #include <QtWidgets/QApplication>
 #include <QtCore/QBuffer>
@@ -973,15 +965,7 @@ OverlayWidget::OverlayWidget()
 	updateGeometry();
 	updateControlsGeometry();
 
-#ifdef Q_OS_MACOS
-	TouchBar::SetupMediaViewTouchBar(
-		_window->winId(),
-		tr::lng_mediaview_title(tr::now),
-		static_cast<PlaybackControls::Delegate*>(this),
-		_touchbarTrackState.events(),
-		_touchbarDisplay.events(),
-		_touchbarFullscreenToggled.events());
-#endif // Q_OS_MACOS
+	_helper->setupMediaTouchBar(_window, this, lifetime());
 
 	using namespace rpl::mappers;
 	rpl::combine(
@@ -3107,7 +3091,7 @@ bool OverlayWidget::radialAnimationCallback(crl::time now) {
 			auto &location = _document->location(true);
 			if (location.accessEnable()) {
 				if (_document->isTheme()
-					|| QImageReader(location.name()).canRead()) {
+					|| !Images::DetectFormat(location.name()).isEmpty()) {
 					redisplayContent();
 				}
 				location.accessDisable();
@@ -4977,7 +4961,7 @@ void OverlayWidget::displayPhoto(
 		displayDocument(nullptr, activation, screenshotProtected);
 		return;
 	}
-	_touchbarDisplay.fire(TouchBarItemType::Photo);
+	_helper->setMediaTouchBarDisplay(Platform::MediaTouchBarDisplay::Photo);
 
 	clearStreaming();
 	refreshScreenshotProtection(screenshotProtected);
@@ -5104,7 +5088,7 @@ void OverlayWidget::displayDocument(
 		clearRecognitionSelection();
 	}
 
-	_touchbarDisplay.fire(TouchBarItemType::None);
+	_helper->setMediaTouchBarDisplay(Platform::MediaTouchBarDisplay::None);
 
 	refreshMediaViewer();
 	if (_document) {
@@ -5146,14 +5130,16 @@ void OverlayWidget::displayDocument(
 						.path = location.name(),
 					}));
 					if (!_staticContent.isNull()) {
-						_touchbarDisplay.fire(TouchBarItemType::Photo);
+						_helper->setMediaTouchBarDisplay(
+							Platform::MediaTouchBarDisplay::Photo);
 					}
 				} else {
 					setStaticContent(PrepareStaticImage({
 						.content = _documentMedia->bytes(),
 					}));
 					if (!_staticContent.isNull()) {
-						_touchbarDisplay.fire(TouchBarItemType::Photo);
+						_helper->setMediaTouchBarDisplay(
+							Platform::MediaTouchBarDisplay::Photo);
 					}
 				}
 				location.accessDisable();
@@ -5250,7 +5236,7 @@ void OverlayWidget::displayVideoStream(
 	_rotation = 0;
 	_radial.stop();
 
-	_touchbarDisplay.fire(TouchBarItemType::None);
+	_helper->setMediaTouchBarDisplay(Platform::MediaTouchBarDisplay::None);
 
 	contentSizeChanged();
 	_blurred = false;
@@ -5391,6 +5377,8 @@ bool OverlayWidget::prepareStreaming() {
 		} else {
 			_photo->setVideoPlaybackFailed();
 		}
+		_helper->setMediaTouchBarDisplay(
+			Platform::MediaTouchBarDisplay::Photo);
 		return false;
 	}
 
@@ -5455,7 +5443,7 @@ void OverlayWidget::markStreamedReady() {
 void OverlayWidget::initStreamingThumbnail() {
 	Expects(_photo || _document);
 
-	_touchbarDisplay.fire(TouchBarItemType::Video);
+	_helper->setMediaTouchBarDisplay(Platform::MediaTouchBarDisplay::Video);
 
 	auto userpicImage = std::optional<Image>();
 	const auto computePhotoThumbnail = [&] {
@@ -6472,7 +6460,7 @@ void OverlayWidget::playbackToggleFullScreen() {
 		}
 		_streamed->controls->setInFullScreen(_fullScreenVideo);
 	}
-	_touchbarFullscreenToggled.fire_copy(_fullScreenVideo);
+	_helper->setMediaTouchBarFullscreen(_fullScreenVideo);
 	updateControls();
 	update();
 }
@@ -6523,7 +6511,7 @@ void OverlayWidget::updatePlaybackState() {
 		if (_streamed->controls) {
 			_streamed->controls->updatePlayback(state);
 			_streamed->controls->updateSpeedToggleQuality();
-			_touchbarTrackState.fire_copy(state);
+			_helper->setMediaTouchBarTrackState(state);
 			updatePowerSaveBlocker(state);
 		}
 		if (_stories) {

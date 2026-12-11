@@ -530,7 +530,7 @@ if customRunCommand:
 stage('patches', """
     git clone https://github.com/desktop-app/patches.git
     cd patches
-    git checkout e344ba2f93af98e41173226a12911a25f7196488
+    git checkout 47234fa75bda53262975f12f63b82fef3417efc8
 mac:
     sed -i '' "s/10.13/$MACOSX_DEPLOYMENT_TARGET/g" macos_meson_*.txt
     git clone https://github.com/desktop-app/qt6_highsierra_patches.git qt6_highsierra
@@ -778,6 +778,12 @@ mac:
 common:
     tar -xzf opus.tar.gz --strip-components=1
     cmake -E rm opus.tar.gz
+depends:patches/opus/*.patch
+win:
+    SET "GIT_CEILING_DIRECTORIES=%LIBS_DIR%"
+    for /f "delims=" %%i in ('dir /b /a-d /on ..\\patches\\opus\\*.patch') do (git apply "..\\patches\\opus\\%%i" || exit /b 1)
+mac:
+    find ../patches/opus -type f -name '*.patch' -print0 | sort -z | GIT_CEILING_DIRECTORIES="$(dirname "$PWD")" xargs -0 git apply
 win32_win64:
     SET "CFLAGS=/DUSE_WEIGHTS_FILE"
 winarm:
@@ -1173,7 +1179,8 @@ mac:
     --disable-docs \
     --enable-vp8 \
     --enable-vp9 \
-    --enable-webm-io
+    --enable-webm-io \
+    --size-limit=4096x4096
 
     make $MAKE_THREADS_CNT
 
@@ -1271,6 +1278,7 @@ mac:
         --disable-network \
         --disable-autodetect \
         --disable-everything \
+        --disable-iamf \
         --enable-protocol=file \
         --enable-libdav1d \
         --enable-libopenh264 \
@@ -1475,7 +1483,7 @@ stage('openal-soft', """
     git clone https://github.com/telegramdesktop/openal-soft.git
     cd openal-soft
 win:
-    git checkout d9dc53ab10
+    git checkout 40c0c98fe8
     cmake -B build . ^
         -D LIBTYPE:STRING=STATIC ^
         -D FORCE_STATIC_VCRT=ON ^
@@ -1826,7 +1834,7 @@ win:
 stage('tg_owt', """
     git clone https://github.com/desktop-app/tg_owt.git
     cd tg_owt
-    git checkout 3c0cd50d09e268004a9b83702692760da415e3e4
+    git checkout b0f60203a4348eb4062346a18276170a499f9234
     git submodule update --init --recursive
 depends:cache_keys/opus
 win:
@@ -1836,6 +1844,7 @@ win:
     SET LIBVPX_PATH=$USED_PREFIX/include
     SET OPENH264_PATH=$USED_PREFIX/include
     SET FFMPEG_PATH=$LIBS_DIR/ffmpeg
+    SET DAV1D_PATH=$USED_PREFIX/include
     cmake -B out \
         -DCMAKE_MSVC_RUNTIME_LIBRARY="MultiThreaded$<$<CONFIG:Debug>:Debug>" \
         -DTG_OWT_BUILD_AUDIO_BACKENDS=OFF \
@@ -1845,7 +1854,8 @@ win:
         -DTG_OWT_OPUS_INCLUDE_PATH=$OPUS_PATH \
         -DTG_OWT_LIBVPX_INCLUDE_PATH=$LIBVPX_PATH \
         -DTG_OWT_OPENH264_INCLUDE_PATH=$OPENH264_PATH \
-        -DTG_OWT_FFMPEG_INCLUDE_PATH=$FFMPEG_PATH
+        -DTG_OWT_FFMPEG_INCLUDE_PATH=$FFMPEG_PATH \
+        -DTG_OWT_DAV1D_INCLUDE_PATH=$DAV1D_PATH
     cmake --build out --config Debug
 release:
     cmake --build out --config Release
@@ -1855,6 +1865,7 @@ mac:
     LIBVPX_PATH=$USED_PREFIX/include
     OPENH264_PATH=$USED_PREFIX/include
     FFMPEG_PATH=$USED_PREFIX/include
+    DAV1D_PATH=$USED_PREFIX/include
     mkdir out
     cd out
     mkdir Debug.x86_64
@@ -1869,7 +1880,8 @@ mac:
         -DTG_OWT_OPUS_INCLUDE_PATH=$OPUS_PATH \
         -DTG_OWT_LIBVPX_INCLUDE_PATH=$LIBVPX_PATH \
         -DTG_OWT_OPENH264_INCLUDE_PATH=$OPENH264_PATH \
-        -DTG_OWT_FFMPEG_INCLUDE_PATH=$FFMPEG_PATH ../..
+        -DTG_OWT_FFMPEG_INCLUDE_PATH=$FFMPEG_PATH \
+        -DTG_OWT_DAV1D_INCLUDE_PATH=$DAV1D_PATH ../..
     cmake --build .
     cd ..
     mkdir Debug.arm64
@@ -1884,7 +1896,8 @@ mac:
         -DTG_OWT_OPUS_INCLUDE_PATH=$OPUS_PATH \
         -DTG_OWT_LIBVPX_INCLUDE_PATH=$LIBVPX_PATH \
         -DTG_OWT_OPENH264_INCLUDE_PATH=$OPENH264_PATH \
-        -DTG_OWT_FFMPEG_INCLUDE_PATH=$FFMPEG_PATH ../..
+        -DTG_OWT_FFMPEG_INCLUDE_PATH=$FFMPEG_PATH \
+        -DTG_OWT_DAV1D_INCLUDE_PATH=$DAV1D_PATH ../..
     cmake --build .
     cd ..
     mkdir Debug
@@ -1901,7 +1914,8 @@ release:
         -DTG_OWT_OPUS_INCLUDE_PATH=$OPUS_PATH \
         -DTG_OWT_LIBVPX_INCLUDE_PATH=$LIBVPX_PATH \
         -DTG_OWT_OPENH264_INCLUDE_PATH=$OPENH264_PATH \
-        -DTG_OWT_FFMPEG_INCLUDE_PATH=$FFMPEG_PATH ../..
+        -DTG_OWT_FFMPEG_INCLUDE_PATH=$FFMPEG_PATH \
+        -DTG_OWT_DAV1D_INCLUDE_PATH=$DAV1D_PATH ../..
     cmake --build .
     cd ..
     mkdir Release.arm64
@@ -1915,7 +1929,8 @@ release:
         -DTG_OWT_OPUS_INCLUDE_PATH=$OPUS_PATH \
         -DTG_OWT_LIBVPX_INCLUDE_PATH=$LIBVPX_PATH \
         -DTG_OWT_OPENH264_INCLUDE_PATH=$OPENH264_PATH \
-        -DTG_OWT_FFMPEG_INCLUDE_PATH=$FFMPEG_PATH ../..
+        -DTG_OWT_FFMPEG_INCLUDE_PATH=$FFMPEG_PATH \
+        -DTG_OWT_DAV1D_INCLUDE_PATH=$DAV1D_PATH ../..
     cmake --build .
     cd ..
     mkdir Release

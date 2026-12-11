@@ -8,7 +8,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <core/application.h>
 #include "calls/group/calls_group_menu.h"
 
-#include "base/timer_rpl.h"
 #include "base/unixtime.h"
 #include "calls/calls_instance.h"
 #include "calls/group/ui/calls_group_recording_box.h"

@@ -195,7 +195,7 @@ RUN <<EOF
 git init patches
 cd patches
 git remote add origin https://github.com/desktop-app/patches.git
-git fetch --depth=1 origin e344ba2f93af98e41173226a12911a25f7196488
+git fetch --depth=1 origin 47234fa75bda53262975f12f63b82fef3417efc8
 git reset --hard FETCH_HEAD
 rm -rf .git
 EOF
@@ -283,12 +283,13 @@ cd ..
 rm -rf mozjpeg
 EOF
 
-FROM builder AS opus
+FROM patches AS opus
 RUN --mount=type=cache,target=/var/cache/ccache <<EOF
 curl -sSL -o opus.tar.gz https://downloads.xiph.org/releases/opus/opus-1.6.1.tar.gz
 echo "6ffcb593207be92584df15b32466ed64bbec99109f007c82205f0194572411a1  opus.tar.gz" | sha256sum -c -
 tar -xzf opus.tar.gz
 cd opus-1.6.1
+find ../patches/opus -type f -name '*.patch' -print0 | sort -z | xargs -r0 git apply
 CFLAGS="$CFLAGS -DUSE_WEIGHTS_FILE" cmake -B build . -DOPUS_DRED=ON
 cmake --build build
 DESTDIR=/usr/src/opus-cache cmake --install build
@@ -539,15 +540,15 @@ EOF
 
 FROM builder AS xext
 RUN --mount=type=cache,target=/var/cache/ccache <<EOF
-curl -fL -o libXext-1.3.6.tar.xz https://www.x.org/releases/individual/lib/libXext-1.3.6.tar.xz
-echo "edb59fa23994e405fdc5b400afdf5820ae6160b94f35e3dc3da4457a16e89753  libXext-1.3.6.tar.xz" | sha256sum -c -
-tar -xf libXext-1.3.6.tar.xz
+curl -fL -o libXext-1.3.6.tar.gz https://www.x.org/releases/individual/lib/libXext-1.3.6.tar.gz
+echo "1a0ac5cd792a55d5d465ced8dbf403ed016c8e6d14380c0ea3646c4415496e3d  libXext-1.3.6.tar.gz" | sha256sum -c -
+tar -xzf libXext-1.3.6.tar.gz
 cd libXext-1.3.6
 ./configure --enable-static --disable-shared
 make -j$(nproc)
 make DESTDIR=/usr/src/xext-cache install
 cd ..
-rm -rf libXext-1.3.6 libXext-1.3.6.tar.xz
+rm -rf libXext-1.3.6 libXext-1.3.6.tar.gz
 EOF
 
 FROM builder AS xtst
@@ -663,6 +664,7 @@ find ../patches/ffmpeg -type f -name '*.patch' -print0 | sort -z | xargs -r0 git
 	--disable-network \
 	--disable-autodetect \
 	--disable-everything \
+	--disable-iamf \
 {%- if MINSIZE %}
 	--enable-small \
 {%- endif %}
@@ -992,7 +994,7 @@ RUN --mount=type=cache,target=/var/cache/ccache <<EOF
 git init tg_owt
 cd tg_owt
 git remote add origin https://github.com/desktop-app/tg_owt.git
-git fetch --depth=1 origin 3c0cd50d09e268004a9b83702692760da415e3e4
+git fetch --depth=1 origin b0f60203a4348eb4062346a18276170a499f9234
 git reset --hard FETCH_HEAD
 git submodule update --init --recursive --depth=1
 cmake -B build . -DTG_OWT_DLOPEN_PIPEWIRE=ON

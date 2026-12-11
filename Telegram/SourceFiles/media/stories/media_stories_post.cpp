@@ -57,12 +57,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/chat/attach/attach_prepare.h"
 #include "ui/image/image.h"
 #include "ui/layers/generic_box.h"
-#include "ui/text/text_utilities.h"
 #include "window/window_controller.h"
 #include "window/window_session_controller.h"
 
 #include "styles/style_boxes.h"
-#include "styles/style_layers.h"
 #include "styles/style_media_view.h"
 
 #include <QtCore/QDateTime>
@@ -1849,47 +1847,35 @@ void EditStoryMedia(
 		WaitForStoryMedia(controller, ready, failed, open);
 	};
 	const auto video = [&](not_null<DocumentData*> document) {
-		const auto media = document->createMediaView();
-		document->save(origin, QString());
-		const auto ready = [=] {
-			return media->loaded();
-		};
-		const auto failed = [=] {
-			return (valid && !valid())
-				|| (document->status == FileDownloadFailed);
-		};
-		const auto open = [=] {
+		const auto open = [=](Storage::PhotoEditorMedia &&media) {
 			if (valid && !valid()) {
 				return;
+			} else if (!media.video()) {
+				controller->showToast(
+					tr::lng_edit_media_invalid_file(tr::now));
+				return;
 			}
-			const auto path = document->filepath();
-			const auto content = path.isEmpty()
-				? media->bytes()
-				: QByteArray();
-			const auto probed = Storage::ReadPhotoEditorMedia(path, content);
 			OpenStoryPhotoEditor(
 				controller,
 				EmptyStoryCanvas(),
-				Editor::PhotoModifications(),
+				{},
 				setup,
 				{
-					.path = path,
-					.content = content,
-					.thumbnail = StoryVideoThumbnail(
-						path,
-						content,
-						probed,
-						document->dimensions),
-					.duration = (probed.videoDuration
-						? probed.videoDuration
-						: document->duration()),
-					.hasAudio = probed.videoHasAudio,
+					.path = std::move(media.videoPath),
+					.content = std::move(media.videoContent),
+					.thumbnail = std::move(media.image),
+					.duration = media.videoDuration,
+					.hasAudio = media.videoHasAudio,
 				},
 				{},
 				{},
 				done);
 		};
-		WaitForStoryMedia(controller, ready, failed, open);
+		Editor::ReadDocumentMedia(
+			document,
+			origin,
+			controller->lifetime(),
+			crl::guard(controller, open));
 	};
 	v::match(media, photo, video);
 }
@@ -2028,7 +2014,8 @@ void ShowCanSendStoryError(
 				ctx.openBoosts();
 			} else {
 				controller->showSection(
-					Info::Boosts::MakeForStory(peer));
+					Info::Boosts::Make(peer),
+					Window::SectionShow().withStoryBoostsRequired());
 			}
 		} else {
 			stopLoading();

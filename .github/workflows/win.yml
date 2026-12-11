@@ -148,7 +148,7 @@ jobs:
       - name: Compute dependency cache key.
         shell: bash
         env:
-          DEPENDENCY_KEY: ${{ hashFiles(format('TBuild/{0}/Telegram/build/prepare/**', env.REPO_NAME), format('TBuild/{0}/Telegram/build/*.py', env.REPO_NAME), format('TBuild/{0}/Telegram/build/prune_libraries.sh', env.REPO_NAME), format('TBuild/{0}/cmake/external/angle/qt.cmake', env.REPO_NAME), format('TBuild/{0}/.github/workflows/win.yml', env.REPO_NAME)) }}
+          DEPENDENCY_KEY: ${{ hashFiles(format('TBuild/{0}/Telegram/build/prepare/**', env.REPO_NAME), format('TBuild/{0}/Telegram/build/*.py', env.REPO_NAME), format('TBuild/{0}/Telegram/build/libraries_prune.sh', env.REPO_NAME), format('TBuild/{0}/cmake/external/angle/qt.cmake', env.REPO_NAME), format('TBuild/{0}/.github/workflows/win.yml', env.REPO_NAME)) }}
         run: |
           printf '%s\n' "$DEPENDENCY_KEY" "$SDK" "$VCToolsVersion" "$(cmake --version)" \
           | sha256sum | awk '{ print "CACHE_KEY=" $1 }' >> "$GITHUB_ENV"
@@ -181,7 +181,7 @@ jobs:
 
       - name: Free up some disk space.
         shell: bash
-        run: bash "$TBUILD/$REPO_NAME/Telegram/build/prune_libraries.sh" "$LibrariesPath" tdesktop_rust/out -name '*.lib' -o -name '*.a' -o -name '*.exe' -o -name '*.h' -o -name '*.hpp' -o -name '*.inc' -o -name '*.cmake' -o -name '*.pc' -o -path '*/include/*' -o -path '*/objects-*' -o -path '*/cache_keys/*' -o -path '*/patches/*' -o -path '*/nv-codec-headers/*' -o -path './gas-preprocessor/*' -o -path './qt6_windows7/*' -o -path '*/src/wallet_engine/*'
+        run: bash "$TBUILD/$REPO_NAME/Telegram/build/libraries_prune.sh" "$LibrariesPath" tdesktop_rust/out -name '*.lib' -o -name '*.a' -o -name '*.exe' -o -name '*.h' -o -name '*.hpp' -o -name '*.inc' -o -name '*.cmake' -o -name '*.pc' -o -path '*/include/*' -o -path '*/objects-*' -o -path '*/cache_keys/*' -o -path '*/patches/*' -o -path '*/nv-codec-headers/*' -o -path './gas-preprocessor/*' -o -path './qt6_windows7/*' -o -path '*/src/wallet_engine/*'
 
       - name: Save ThirdParty cache.
         if: steps.cache-third-party.outputs.cache-hit != 'true'

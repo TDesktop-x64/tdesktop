@@ -48,6 +48,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "media/stories/media_stories_post.h"
 #include "menu/menu_check_item.h"
 #include "menu/menu_send.h"
+#include "settings.h"
 #include "settings/sections/settings_premium.h"
 #include "storage/localimageloader.h"
 #include "storage/storage_account.h"
@@ -2459,7 +2460,9 @@ void FastShareMessage(
 		},
 		.moneyRestrictionError = ShareMessageMoneyRestrictionError(),
 	};
-	if (controller && Media::Stories::CanRepostMessageToStory(item)) {
+	if (controller
+		&& !GetEnhancedBool("hide_stories")
+		&& Media::Stories::CanRepostMessageToStory(item)) {
 		const auto repostId = item->fullId();
 		descriptor.repostStoryCallback = [=] {
 			if (const auto item = owner->message(repostId)) {
